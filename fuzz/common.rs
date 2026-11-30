@@ -108,6 +108,13 @@ pub fn exercise(data: &[u8]) {
             hex_encode_uninit(input, &mut uninit).unwrap()
         };
         assert_eq!(written_uninit.as_bytes(), encoded);
+        let mut written_fmt = String::with_capacity(hex_len);
+        if upper {
+            Hex::new(input).write_upper_to(&mut written_fmt).unwrap();
+        } else {
+            Hex::new(input).write_to(&mut written_fmt).unwrap();
+        }
+        assert_eq!(written_fmt.as_bytes(), encoded);
         let case = if upper {
             CheckCase::Upper
         } else {
@@ -121,6 +128,13 @@ pub fn exercise(data: &[u8]) {
         assert_eq!(view.is_empty(), digits == 0);
         assert!(view.eq_with_case(&encoded[..digits], case));
         assert!(view.eq_with_case(&encoded[..digits], CheckCase::None));
+        let mut prefix_fmt = String::with_capacity(digits);
+        if upper {
+            view.write_upper_to(&mut prefix_fmt).unwrap();
+        } else {
+            view.write_to(&mut prefix_fmt).unwrap();
+        }
+        assert_eq!(prefix_fmt.as_bytes(), &encoded[..digits]);
         let mut prefix = vec![0xff; target_offset + digits + 16];
         let written = if upper {
             view.encode_upper_to(&mut prefix[target_offset..]).unwrap()

@@ -120,6 +120,30 @@ fn selected_digits_stop_at_the_edge_of_both_slices() {
                         .encode_upper_to(dst);
                     assert_eq!(text_upper.unwrap(), &expected_upper[..digits]);
 
+                    // Exercise direct fmt::Write streaming right against the source guard page.
+                    let mut streamed = String::with_capacity(digits);
+                    crate::Hex::new(bytes)
+                        .leading_digits(digits)
+                        .write_to(&mut streamed)
+                        .unwrap();
+                    assert_eq!(streamed, &expected[..digits]);
+                    streamed.clear();
+                    crate::Hex::new(bytes)
+                        .leading_digits(digits)
+                        .write_upper_to(&mut streamed)
+                        .unwrap();
+                    assert_eq!(streamed, &expected_upper[..digits]);
+                    if digits == expected.len() {
+                        streamed.clear();
+                        crate::Hex::new(bytes).write_to(&mut streamed).unwrap();
+                        assert_eq!(streamed, expected);
+                        streamed.clear();
+                        crate::Hex::new(bytes)
+                            .write_upper_to(&mut streamed)
+                            .unwrap();
+                        assert_eq!(streamed, expected_upper);
+                    }
+
                     // Exercise direct SIMD comparison right at both guard pages.
                     let hex_slice = output.slice(digits, output_end);
                     for case in [CheckCase::Upper, CheckCase::None] {

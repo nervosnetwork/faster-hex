@@ -26,6 +26,14 @@ fn formatting(c: &mut Criterion) {
             });
             assert_eq!(output, expected);
         });
+        group.bench_function(BenchmarkId::new("write_to", len), |b| {
+            b.iter(|| {
+                output.clear();
+                Hex::new(black_box(&input)).write_to(&mut output).unwrap();
+                black_box(output.as_bytes());
+            });
+            assert_eq!(output, expected);
+        });
         let prefixed = format!("0x{expected}");
         group.bench_function(BenchmarkId::new("alternate", len), |b| {
             b.iter(|| {
@@ -114,6 +122,15 @@ fn leading_digits(c: &mut Criterion) {
                 text.clear();
                 let view = Hex::new(black_box(&hash)).leading_digits(black_box(digits));
                 write!(text, "{view}").unwrap();
+                black_box(text.as_str());
+            });
+            assert_eq!(text, full[..digits]);
+        });
+        group.bench_function(BenchmarkId::new("write_to", digits), |b| {
+            b.iter(|| {
+                text.clear();
+                let view = Hex::new(black_box(&hash)).leading_digits(black_box(digits));
+                view.write_to(&mut text).unwrap();
                 black_box(text.as_str());
             });
             assert_eq!(text, full[..digits]);

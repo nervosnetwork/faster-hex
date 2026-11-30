@@ -115,6 +115,92 @@ impl<'a> Hex<'a> {
         eq::eq_hex_bytes(self.bytes, hex, case)
     }
 
+    /// Writes lowercase hexadecimal digits directly to `dst` without allocation
+    /// or formatting flags.
+    ///
+    /// Unlike [`Display`](fmt::Display) and [`LowerHex`](fmt::LowerHex), this
+    /// writes raw hex digits through [`fmt::Write`] and ignores any
+    /// [`fmt::Formatter`] flags such as `#`, `+`, width, alignment, or padding.
+    /// This avoids creating a nested formatter when implementing custom
+    /// formatting traits or writing directly into a [`fmt::Write`] buffer.
+    ///
+    /// Empty input returns `Ok(())` without writing to `dst`. For uppercase
+    /// digits, use [`Self::write_upper_to`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`fmt::Error`] immediately if `dst.write_str` fails, without
+    /// attempting further writes. Text already accepted by `dst` remains
+    /// written.
+    ///
+    /// # Examples
+    ///
+    /// Write directly into any [`fmt::Write`] destination:
+    ///
+    /// ```
+    /// use faster_hex::Hex;
+    ///
+    /// let mut out = String::from("0x");
+    /// Hex::new(&[0, 0xab, 0xcd]).write_to(&mut out)?;
+    /// assert_eq!(out, "0x00abcd");
+    /// # Ok::<(), core::fmt::Error>(())
+    /// ```
+    ///
+    /// Implement a custom [`LowerHex`](core::fmt::LowerHex) without
+    /// propagating width or padding flags or creating a nested formatter:
+    ///
+    /// ```
+    /// use core::fmt;
+    /// use faster_hex::Hex;
+    ///
+    /// struct Hash([u8; 3]);
+    ///
+    /// impl fmt::LowerHex for Hash {
+    ///     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    ///         if f.alternate() {
+    ///             f.write_str("0x")?;
+    ///         }
+    ///         Hex::new(&self.0).write_to(f)
+    ///     }
+    /// }
+    ///
+    /// let hash = Hash([0, 0xab, 0xcd]);
+    /// assert_eq!(format!("{hash:#x}"), "0x00abcd");
+    /// assert_eq!(format!("{hash:>20x}"), "00abcd");
+    /// ```
+    #[inline]
+    pub fn write_to<W: fmt::Write + ?Sized>(&self, dst: &mut W) -> fmt::Result {
+        self.write_hex(dst, false)
+    }
+
+    /// Writes uppercase hexadecimal digits directly to `dst` without allocation
+    /// or formatting flags.
+    ///
+    /// This is the uppercase counterpart of [`Self::write_to`], using `A`
+    /// through `F` instead of `a` through `f`. Empty input returns `Ok(())`
+    /// without writing to `dst`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`fmt::Error`] immediately if `dst.write_str` fails, without
+    /// attempting further writes. Text already accepted by `dst` remains
+    /// written.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use faster_hex::Hex;
+    ///
+    /// let mut out = String::new();
+    /// Hex::new(&[0, 0xab, 0xcd]).write_upper_to(&mut out)?;
+    /// assert_eq!(out, "00ABCD");
+    /// # Ok::<(), core::fmt::Error>(())
+    /// ```
+    #[inline]
+    pub fn write_upper_to<W: fmt::Write + ?Sized>(&self, dst: &mut W) -> fmt::Result {
+        self.write_hex(dst, true)
+    }
+
     fn format(&self, f: &mut fmt::Formatter<'_>, upper: bool) -> fmt::Result {
         // The usual hash/logging format has no field width. It needs neither
         // encoded-length arithmetic nor alignment/padding calculations.
@@ -171,7 +257,7 @@ impl<'a> Hex<'a> {
     }
 
     #[inline]
-    fn write_hex(&self, f: &mut fmt::Formatter<'_>, upper: bool) -> fmt::Result {
+    fn write_hex<W: fmt::Write + ?Sized>(&self, mut dst: &mut W, upper: bool) -> fmt::Result {
         if self.bytes.is_empty() {
             return Ok(());
         }
@@ -180,14 +266,14 @@ impl<'a> Hex<'a> {
             let mut buffer = [MaybeUninit::uninit(); 256];
             let text = encode(self.bytes, &mut buffer, upper)
                 .expect("short input fits the fixed encoding buffer");
-            return f.write_str(text);
+            return dst.write_str(text);
         }
-        self.write_long(f, upper)
+        self.write_long(&mut dst, upper)
     }
 
     // Keep the larger scratch space and streaming loop out of short hash calls.
     #[inline(never)]
-    fn write_long(&self, f: &mut fmt::Formatter<'_>, upper: bool) -> fmt::Result {
+    fn write_long(&self, dst: &mut dyn fmt::Write, upper: bool) -> fmt::Result {
         let mut buffer = [MaybeUninit::uninit(); 1024];
         for chunk in self.bytes.chunks(buffer.len() / 2) {
             // Each chunk is at most half this fixed, nonempty buffer. Its
@@ -195,7 +281,7 @@ impl<'a> Hex<'a> {
             // checked encoder's initialization boundary intact.
             let text = encode(chunk, &mut buffer, upper)
                 .expect("each chunk fits the fixed encoding buffer");
-            f.write_str(text)?;
+            dst.write_str(text)?;
         }
         Ok(())
     }

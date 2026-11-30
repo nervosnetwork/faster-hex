@@ -49,6 +49,24 @@ pub fn compare_hex(src: &[u8], hex: &[u8], case: CheckCase) -> bool {
     Hex::new(src).eq_with_case(hex, case) && Hex::new(src).leading_digits(7).eq_with_case(hex, case)
 }
 
+pub fn write_hex<W: fmt::Write + ?Sized>(src: &[u8], dst: &mut W) -> fmt::Result {
+    Hex::new(src).write_to(dst)?;
+    Hex::new(src).write_upper_to(dst)?;
+    Hex::new(src).leading_digits(7).write_to(dst)?;
+    Hex::new(src).leading_digits(7).write_upper_to(dst)
+}
+
+pub fn write_hex_dyn(src: &[u8], dst: &mut dyn fmt::Write) -> fmt::Result {
+    Hex::new(src).write_to(dst)?;
+    Hex::new(src).leading_digits(7).write_upper_to(dst)
+}
+
+pub fn write_hex_in_formatter(src: &[u8], f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    Hex::new(src).write_to(f)?;
+    Hex::new(src).leading_digits(7).write_upper_to(f)?;
+    f.write_str(")")
+}
+
 // Preserve exact return types and independent source/destination lifetimes.
 // Generic rustdoc lints do not catch every change between non-unit types.
 type Encode = for<'src, 'dst> fn(&'src [u8], &'dst mut [u8]) -> Result<&'dst mut str, Error>;

@@ -48,10 +48,13 @@ pre-zeroing; when writing into `Vec::spare_capacity_mut()`, the returned
 `&mut str` is safe to use immediately while `Vec::len()` remains unchanged.
 `view.len()` returns the clamped digit count, and `Hex::eq_with_case` /
 `view.eq_with_case` compare raw bytes against ASCII hex without allocating or
-using a scratch buffer. For `deadbeef1234`, seven digits use four input bytes
-and write `deadbee`. All twelve digits use six input bytes. Use
-`write!(out, "{view:#X}")` for formatted output or `hex_encode` for a complete
-value in a byte buffer.
+using a scratch buffer. `Hex::write_to` / `Hex::write_upper_to` (and
+`view.write_to` / `view.write_upper_to`) stream raw hex digits directly to any
+`core::fmt::Write`—including inside a custom `Display` or `LowerHex`
+implementation—without formatting flags or a nested `Formatter`. For
+`deadbeef1234`, seven digits use four input bytes and write `deadbee`. All
+twelve digits use six input bytes. Use `write!(out, "{view:#X}")` for formatted
+output or `hex_encode` for a complete value in a byte buffer.
 
 Timings across prefix lengths are in the [2.1 benchmarks for SHA-1 and SHA-256](https://github.com/nervosnetwork/faster-hex/pull/77).
 

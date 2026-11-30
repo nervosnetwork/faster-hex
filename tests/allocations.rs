@@ -184,6 +184,55 @@ fn documented_allocation_free_operations_remain_allocation_free() {
         result.unwrap();
         assert_eq!(&writer.bytes[..writer.len], &expected.as_bytes()[..len * 2]);
         assert_eq!(count, 0);
+
+        writer.len = 0;
+        let (result, count) = measure(|| Hex::new(&bytes[..len]).write_to(&mut writer));
+        result.unwrap();
+        assert_eq!(&writer.bytes[..writer.len], &expected.as_bytes()[..len * 2]);
+        assert_eq!(count, 0);
+    }
+
+    writer.len = 0;
+    let (result, count) = measure(|| Hex::new(&bytes).write_to(&mut writer));
+    result.unwrap();
+    assert_eq!(&writer.bytes[..writer.len], expected.as_bytes());
+    assert_eq!(count, 0);
+
+    writer.len = 0;
+    let (result, count) = measure(|| {
+        let dyn_writer: &mut dyn fmt::Write = &mut writer;
+        Hex::new(&bytes).write_upper_to(dyn_writer)
+    });
+    result.unwrap();
+    assert_eq!(
+        &writer.bytes[..writer.len],
+        expected.to_ascii_uppercase().as_bytes()
+    );
+    assert_eq!(count, 0);
+
+    for digits in [7, 1025] {
+        writer.len = 0;
+        let (result, count) = measure(|| {
+            Hex::new(&bytes)
+                .leading_digits(digits)
+                .write_to(&mut writer)
+        });
+        result.unwrap();
+        assert_eq!(&writer.bytes[..writer.len], &expected.as_bytes()[..digits]);
+        assert_eq!(count, 0);
+
+        writer.len = 0;
+        let (result, count) = measure(|| {
+            Hex::new(&bytes)
+                .leading_digits(digits)
+                .write_upper_to(&mut writer)
+        });
+        result.unwrap();
+        assert_eq!(
+            &writer.bytes[..writer.len],
+            &expected.to_ascii_uppercase().as_bytes()[..digits]
+        );
+        assert_eq!(count, 0);
     }
 
     let (error, count) = measure(|| hex_decode(b"g0", &mut decoded));

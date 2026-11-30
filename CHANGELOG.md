@@ -8,6 +8,11 @@
   or spare buffer capacity without pre-zeroing or `unsafe` code.
 - Add `LeadingDigits::len` and `LeadingDigits::is_empty` (`const fn`) for the
   exact clamped digit count.
+- Add `Hex::write_to`, `Hex::write_upper_to`, `LeadingDigits::write_to`, and
+  `LeadingDigits::write_upper_to` to stream raw hex digits directly to any
+  `core::fmt::Write` (including inside custom `Display`/`LowerHex`
+  implementations) without propagating `Formatter` flags, creating a nested
+  formatter, or allocating.
 - Add `Hex::eq_with_case` and `LeadingDigits::eq_with_case` for zero-buffer
   SIMD comparison of raw bytes or leading digits against ASCII hex under an
   explicit `CheckCase` policy (non-constant-time).

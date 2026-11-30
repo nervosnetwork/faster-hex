@@ -26,6 +26,7 @@
 //! | Decode into a byte buffer | [`hex_decode`], [`hex_decode_with_case`] |
 //! | Decode an exact-length array | [`hex_decode_array`], [`hex_decode_array_with_case`] |
 //! | Format borrowed bytes into text | [`Hex`] with [`Display`](core::fmt::Display), [`LowerHex`](core::fmt::LowerHex) or [`UpperHex`](core::fmt::UpperHex) |
+//! | Write raw hex digits directly to any [`fmt::Write`](core::fmt::Write) | [`Hex::write_to`], [`Hex::write_upper_to`], [`LeadingDigits::write_to`], [`LeadingDigits::write_upper_to`] |
 //! | Format the first few hex digits or write them into a buffer | [`Hex::leading_digits`], [`LeadingDigits::encode_to`], [`LeadingDigits::encode_to_uninit`], [`LeadingDigits::encode_upper_to`], [`LeadingDigits::encode_upper_to_uninit`] |
 //! | Compare raw bytes against hex text without a buffer | [`Hex::eq_with_case`], [`LeadingDigits::eq_with_case`] |
 //! | Check characters without decoding | [`hex_check`], [`hex_check_with_case`] |

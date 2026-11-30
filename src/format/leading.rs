@@ -8,8 +8,10 @@ use super::{eq, Hex};
 /// A borrowed view of the leading hexadecimal digits selected by [`Hex::leading_digits`].
 /// Supports the same formatting flags as [`Hex`]. Use [`Self::encode_to`],
 /// [`Self::encode_to_uninit`], [`Self::encode_upper_to`], or
-/// [`Self::encode_upper_to_uninit`] to write its digits into a byte slice, or
-/// [`Self::eq_with_case`] to compare directly against ASCII hex without a buffer.
+/// [`Self::encode_upper_to_uninit`] to write its digits into a byte slice,
+/// [`Self::write_to`] or [`Self::write_upper_to`] to stream raw digits into any
+/// [`fmt::Write`] without formatting flags, or [`Self::eq_with_case`] to
+/// compare directly against ASCII hex without a buffer.
 #[derive(Clone, Copy, Debug)]
 #[must_use]
 pub struct LeadingDigits<'a> {
@@ -235,6 +237,69 @@ impl LeadingDigits<'_> {
         }
     }
 
+    /// Writes the selected lowercase digits directly to `dst` without
+    /// allocation or formatting flags.
+    ///
+    /// Unlike [`Display`](fmt::Display) and [`LowerHex`](fmt::LowerHex), this
+    /// writes raw hex digits through [`fmt::Write`] and ignores any
+    /// [`fmt::Formatter`] flags such as `#`, `+`, width, alignment, or padding.
+    /// Works for empty, odd, even, and clamped digit counts. Empty input
+    /// returns `Ok(())` without writing to `dst`. For uppercase digits, use
+    /// [`Self::write_upper_to`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`fmt::Error`] immediately if `dst.write_str` fails, without
+    /// attempting further writes. Text already accepted by `dst` remains
+    /// written.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use faster_hex::Hex;
+    ///
+    /// let mut out = String::new();
+    /// Hex::new(&[0xde, 0xad, 0xbe, 0xef])
+    ///     .leading_digits(7)
+    ///     .write_to(&mut out)?;
+    /// assert_eq!(out, "deadbee");
+    /// # Ok::<(), core::fmt::Error>(())
+    /// ```
+    #[inline]
+    pub fn write_to<W: fmt::Write + ?Sized>(&self, dst: &mut W) -> fmt::Result {
+        self.write_digits::<false, _>(dst)
+    }
+
+    /// Writes the selected uppercase digits directly to `dst` without
+    /// allocation or formatting flags.
+    ///
+    /// This is the uppercase counterpart of [`Self::write_to`], using `A`
+    /// through `F` instead of `a` through `f`. Empty input returns `Ok(())`
+    /// without writing to `dst`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`fmt::Error`] immediately if `dst.write_str` fails, without
+    /// attempting further writes. Text already accepted by `dst` remains
+    /// written.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use faster_hex::Hex;
+    ///
+    /// let mut out = String::new();
+    /// Hex::new(&[0xde, 0xad, 0xbe, 0xef])
+    ///     .leading_digits(7)
+    ///     .write_upper_to(&mut out)?;
+    /// assert_eq!(out, "DEADBEE");
+    /// # Ok::<(), core::fmt::Error>(())
+    /// ```
+    #[inline]
+    pub fn write_upper_to<W: fmt::Write + ?Sized>(&self, dst: &mut W) -> fmt::Result {
+        self.write_digits::<true, _>(dst)
+    }
+
     #[inline]
     fn format<const UPPER: bool>(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if let Some(width) = f.width() {
@@ -246,7 +311,7 @@ impl LeadingDigits<'_> {
         if f.alternate() {
             f.write_str("0x")?;
         }
-        self.write_digits::<UPPER>(f)
+        self.write_digits::<UPPER, _>(f)
     }
 
     // Generic on case so callers that only format `Hex` do not pull this into rlib CGUs.
@@ -284,12 +349,15 @@ impl LeadingDigits<'_> {
         if zero_pad {
             write_fill(f, '0', padding)?;
         }
-        self.write_digits::<UPPER>(f)?;
+        self.write_digits::<UPPER, _>(f)?;
         write_fill(f, fill, right)
     }
 
     #[inline]
-    fn write_digits<const UPPER: bool>(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fn write_digits<const UPPER: bool, W: fmt::Write + ?Sized>(
+        &self,
+        mut dst: &mut W,
+    ) -> fmt::Result {
         let bytes = self.hex.bytes;
         if bytes.is_empty() {
             return Ok(());
@@ -311,13 +379,13 @@ impl LeadingDigits<'_> {
                     visible,
                 ))
             };
-            return f.write_str(text);
+            return dst.write_str(text);
         }
-        self.write_long::<UPPER>(f)
+        self.write_long::<UPPER>(&mut dst)
     }
 
     #[inline(never)]
-    fn write_long<const UPPER: bool>(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fn write_long<const UPPER: bool>(&self, dst: &mut dyn fmt::Write) -> fmt::Result {
         let mut buffer = [MaybeUninit::uninit(); 1024];
         let mut remaining = self.hex.bytes;
         while !remaining.is_empty() {
@@ -339,7 +407,7 @@ impl LeadingDigits<'_> {
                     visible,
                 ))
             };
-            f.write_str(text)?;
+            dst.write_str(text)?;
         }
         Ok(())
     }

@@ -530,3 +530,201 @@ fn writer_errors_stop_immediately_and_preserve_accepted_text() {
         }
     }
 }
+
+struct AlwaysFailWriter {
+    calls: usize,
+}
+
+impl Write for AlwaysFailWriter {
+    fn write_str(&mut self, _s: &str) -> fmt::Result {
+        self.calls += 1;
+        Err(fmt::Error)
+    }
+}
+
+#[test]
+fn write_to_streams_raw_digits_and_ignores_formatter_flags() {
+    struct CustomFmt<'a> {
+        bytes: &'a [u8],
+        digits: Option<usize>,
+        upper: bool,
+    }
+
+    impl CustomFmt<'_> {
+        fn emit(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("[")?;
+            match (self.digits, self.upper) {
+                (None, false) => Hex::new(self.bytes).write_to(f)?,
+                (None, true) => Hex::new(self.bytes).write_upper_to(f)?,
+                (Some(n), false) => Hex::new(self.bytes).leading_digits(n).write_to(f)?,
+                (Some(n), true) => Hex::new(self.bytes).leading_digits(n).write_upper_to(f)?,
+            }
+            // Reborrowing `f` lets the caller continue writing to the formatter.
+            f.write_str("]")
+        }
+    }
+
+    impl fmt::Display for CustomFmt<'_> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            self.emit(f)
+        }
+    }
+
+    impl fmt::LowerHex for CustomFmt<'_> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            if f.alternate() {
+                f.write_str("0x")?;
+            }
+            self.emit(f)
+        }
+    }
+
+    impl fmt::UpperHex for CustomFmt<'_> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            self.emit(f)
+        }
+    }
+
+    // Empty inputs succeed without invoking the writer.
+    let mut failing = AlwaysFailWriter { calls: 0 };
+    assert_eq!(Hex::new(&[]).write_to(&mut failing), Ok(()));
+    assert_eq!(Hex::new(&[]).write_upper_to(&mut failing), Ok(()));
+    assert_eq!(
+        Hex::new(&[0xab]).leading_digits(0).write_to(&mut failing),
+        Ok(())
+    );
+    assert_eq!(
+        Hex::new(&[0xab])
+            .leading_digits(0)
+            .write_upper_to(&mut failing),
+        Ok(())
+    );
+    assert_eq!(failing.calls, 0);
+
+    for len in [0, 1, 7, 8, 16, 20, 32, 64, 128, 129, 256, 512, 513, 1025] {
+        let bytes: Vec<u8> = (0..len).map(|i| (i * 37 + 5) as u8).collect();
+        let expected_lower = hex::encode(&bytes);
+        let expected_upper = hex::encode_upper(&bytes);
+
+        let mut out_lower = String::new();
+        Hex::new(&bytes).write_to(&mut out_lower).unwrap();
+        assert_eq!(out_lower, expected_lower);
+
+        let mut out_upper = String::new();
+        Hex::new(&bytes).write_upper_to(&mut out_upper).unwrap();
+        assert_eq!(out_upper, expected_upper);
+
+        // Verify `&mut dyn fmt::Write` works for both short and streaming paths.
+        let mut dyn_out = String::new();
+        let dyn_writer: &mut dyn fmt::Write = &mut dyn_out;
+        Hex::new(&bytes).write_to(dyn_writer).unwrap();
+        assert_eq!(dyn_out, expected_lower);
+
+        // Outer Formatter flags (`#`, `+`, width, fill, precision, case) are not propagated.
+        let custom_lower = CustomFmt {
+            bytes: &bytes,
+            digits: None,
+            upper: false,
+        };
+        let custom_upper = CustomFmt {
+            bytes: &bytes,
+            digits: None,
+            upper: true,
+        };
+        assert_eq!(
+            format!("{custom_lower:💠^+#400.2X}"),
+            format!("[{expected_lower}]")
+        );
+        assert_eq!(
+            format!("{custom_lower:#0400x}"),
+            format!("0x[{expected_lower}]")
+        );
+        assert_eq!(
+            format!("{custom_upper:💠^+#400.2x}"),
+            format!("0x[{expected_upper}]")
+        );
+
+        for count in [
+            0,
+            1,
+            7,
+            8,
+            expected_lower.len().saturating_sub(1),
+            expected_lower.len(),
+            usize::MAX,
+        ] {
+            let clamped = count.min(expected_lower.len());
+            let view = Hex::new(&bytes).leading_digits(count);
+
+            let mut out = String::new();
+            view.write_to(&mut out).unwrap();
+            assert_eq!(out, &expected_lower[..clamped]);
+
+            let mut out = String::new();
+            let dyn_writer: &mut dyn fmt::Write = &mut out;
+            view.write_upper_to(dyn_writer).unwrap();
+            assert_eq!(out, &expected_upper[..clamped]);
+
+            let custom_prefix = CustomFmt {
+                bytes: &bytes,
+                digits: Some(count),
+                upper: false,
+            };
+            assert_eq!(
+                format!("{custom_prefix:💠^+#400.2X}"),
+                format!("[{}]", &expected_lower[..clamped])
+            );
+            let custom_prefix_upper = CustomFmt {
+                bytes: &bytes,
+                digits: Some(count),
+                upper: true,
+            };
+            assert_eq!(
+                format!("{custom_prefix_upper:#0400}"),
+                format!("[{}]", &expected_upper[..clamped])
+            );
+        }
+    }
+}
+
+#[test]
+fn write_to_propagates_writer_errors_and_stops_immediately() {
+    let bytes = [0xab; 513];
+    let full_lower = hex::encode(bytes);
+    let full_upper = hex::encode_upper(bytes);
+
+    for limit in [0, 1, 1023, 1024, 1025, 1026] {
+        let mut writer = FixedWriter::new(limit);
+        writer.accept_partial = true;
+        assert_eq!(
+            Hex::new(&bytes).write_to(&mut writer).is_ok(),
+            limit == 1026
+        );
+        assert_eq!(writer.as_str(), &full_lower[..limit]);
+        assert!(!writer.called_after_error);
+
+        let mut writer = FixedWriter::new(limit);
+        writer.accept_partial = true;
+        assert_eq!(
+            Hex::new(&bytes).write_upper_to(&mut writer).is_ok(),
+            limit == 1026
+        );
+        assert_eq!(writer.as_str(), &full_upper[..limit]);
+        assert!(!writer.called_after_error);
+    }
+
+    let prefix = Hex::new(&bytes).leading_digits(1025);
+    for limit in [0, 1, 1023, 1024, 1025] {
+        let mut writer = FixedWriter::new(limit);
+        writer.accept_partial = true;
+        assert_eq!(prefix.write_to(&mut writer).is_ok(), limit == 1025);
+        assert_eq!(writer.as_str(), &full_lower[..limit]);
+        assert!(!writer.called_after_error);
+
+        let mut writer = FixedWriter::new(limit);
+        writer.accept_partial = true;
+        assert_eq!(prefix.write_upper_to(&mut writer).is_ok(), limit == 1025);
+        assert_eq!(writer.as_str(), &full_upper[..limit]);
+        assert!(!writer.called_after_error);
+    }
+}
