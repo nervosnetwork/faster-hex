@@ -592,23 +592,6 @@ pub(crate) fn hex_encode_fallback(src: &[u8], dst: &mut [u8], upper: bool) {
 #[inline]
 #[target_feature(enable = "neon")]
 #[cfg(target_arch = "aarch64")]
-unsafe fn encode_neon_4(src: &[u8; 4], dst: &mut [MaybeUninit<u8>; 8], table: uint8x16_t) {
-    // Copy into an 8-byte lane-ordered buffer so big-endian and little-endian
-    // AArch64 both load bytes 0..4 into lanes 0..4; LLVM folds this to a 32-bit load.
-    let mut padded = [0u8; 8];
-    padded[..4].copy_from_slice(src);
-    // SAFETY: `padded` is 8 bytes and `dst` is 8 bytes; NEON load/store stay in bounds.
-    unsafe {
-        let bytes = vcombine_u8(vld1_u8(padded.as_ptr()), vdup_n_u8(0));
-        let high = vqtbl1q_u8(table, vshrq_n_u8::<4>(bytes));
-        let low = vqtbl1q_u8(table, vandq_u8(bytes, vdupq_n_u8(15)));
-        vst1_u8(dst.as_mut_ptr().cast(), vget_low_u8(vzip1q_u8(high, low)));
-    }
-}
-
-#[inline]
-#[target_feature(enable = "neon")]
-#[cfg(target_arch = "aarch64")]
 unsafe fn encode_neon_8(src: &[u8; 8], dst: &mut [MaybeUninit<u8>; 16], table: uint8x16_t) {
     // SAFETY: `src` is 8 bytes and `dst` is 16 bytes; NEON load/store stay in bounds.
     unsafe {
@@ -722,34 +705,18 @@ unsafe fn encode_prefix_neon<const UPPER: bool>(src: &[u8], dst: &mut [MaybeUnin
         return;
     }
     if len <= 32 {
-        // First vector covers bytes `0..16`. For 17..=20 bytes (including 20-byte
-        // SHA-1 digests), cover the tail with a single 8-byte store so 20-byte
-        // outputs do not overlap `dst[0..32]` and avoid store-forwarding stalls
-        // on immediate stack reads such as `memcmp`.
         // SAFETY: `16 <= len <= 32` and `dst_len == len * 2 >= 32`.
         unsafe {
             encode_neon_16(&*src.as_ptr().cast(), &mut *dst.as_mut_ptr().cast(), table);
         }
         if len > 16 {
-            if len <= 20 {
-                // SAFETY: `17 <= len <= 20` and `dst_len == len * 2`, so the trailing
-                // 4:8 window stays inside `src` and `dst` (non-overlapping at len == 20).
-                unsafe {
-                    encode_neon_4(
-                        &*src.as_ptr().add(len - 4).cast(),
-                        &mut *dst.as_mut_ptr().add(dst_len - 8).cast(),
-                        table,
-                    );
-                }
-            } else {
-                // SAFETY: `21 <= len <= 32` so both tail windows stay inside `src` and `dst`.
-                unsafe {
-                    encode_neon_16(
-                        &*src.as_ptr().add(len - 16).cast(),
-                        &mut *dst.as_mut_ptr().add(dst_len - 32).cast(),
-                        table,
-                    );
-                }
+            // SAFETY: `len > 16` so both tail windows stay inside `src` and `dst`.
+            unsafe {
+                encode_neon_16(
+                    &*src.as_ptr().add(len - 16).cast(),
+                    &mut *dst.as_mut_ptr().add(dst_len - 32).cast(),
+                    table,
+                );
             }
         }
         return;

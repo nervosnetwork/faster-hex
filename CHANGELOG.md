@@ -16,9 +16,6 @@
 - Add `Hex::eq_with_case` and `LeadingDigits::eq_with_case` for zero-buffer
   SIMD comparison of raw bytes or leading digits against ASCII hex under an
   explicit `CheckCase` policy (non-constant-time).
-- Avoid overlapping 32-byte AArch64 NEON stores for 20-byte (SHA-1) prefix
-  encoding in `encode_prefix_neon` by writing the trailing 4 bytes with a
-  single 8-byte NEON store.
 
 ## 2.1.0
 

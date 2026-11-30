@@ -171,7 +171,7 @@ impl<'a> Hex<'a> {
     /// ```
     #[inline]
     pub fn write_to<W: fmt::Write + ?Sized>(&self, dst: &mut W) -> fmt::Result {
-        self.write_hex(dst, false)
+        self.write_hex(&mut WriteSink(dst), false)
     }
 
     /// Writes uppercase hexadecimal digits directly to `dst` without allocation
@@ -199,7 +199,7 @@ impl<'a> Hex<'a> {
     /// ```
     #[inline]
     pub fn write_upper_to<W: fmt::Write + ?Sized>(&self, dst: &mut W) -> fmt::Result {
-        self.write_hex(dst, true)
+        self.write_hex(&mut WriteSink(dst), true)
     }
 
     fn format(&self, f: &mut fmt::Formatter<'_>, upper: bool) -> fmt::Result {
@@ -258,7 +258,7 @@ impl<'a> Hex<'a> {
     }
 
     #[inline]
-    fn write_hex<W: fmt::Write + ?Sized>(&self, dst: &mut W, upper: bool) -> fmt::Result {
+    fn write_hex<S: StrSink + ?Sized>(&self, dst: &mut S, upper: bool) -> fmt::Result {
         if self.bytes.is_empty() {
             return Ok(());
         }
@@ -267,15 +267,37 @@ impl<'a> Hex<'a> {
             let mut buffer = [MaybeUninit::uninit(); 256];
             let text = encode(self.bytes, &mut buffer, upper)
                 .expect("short input fits the fixed encoding buffer");
-            return dst.write_str(text);
+            return dst.write_hex_str(text);
         }
         write_long(self.bytes, dst, upper)
     }
 }
 
+// Route `Formatter` straight to its inherent `write_str` so `Display`/`LowerHex`/`UpperHex`
+// avoid the non-inlined `<Formatter as fmt::Write>::write_str` forwarding thunk in libcore.
+trait StrSink {
+    fn write_hex_str(&mut self, text: &str) -> fmt::Result;
+}
+
+impl StrSink for fmt::Formatter<'_> {
+    #[inline(always)]
+    fn write_hex_str(&mut self, text: &str) -> fmt::Result {
+        fmt::Formatter::write_str(self, text)
+    }
+}
+
+struct WriteSink<'a, W: fmt::Write + ?Sized>(&'a mut W);
+
+impl<W: fmt::Write + ?Sized> StrSink for WriteSink<'_, W> {
+    #[inline(always)]
+    fn write_hex_str(&mut self, text: &str) -> fmt::Result {
+        self.0.write_str(text)
+    }
+}
+
 // Keep the larger scratch space and streaming loop out of short hash calls.
 #[inline(never)]
-fn write_long<W: fmt::Write + ?Sized>(bytes: &[u8], dst: &mut W, upper: bool) -> fmt::Result {
+fn write_long<S: StrSink + ?Sized>(bytes: &[u8], dst: &mut S, upper: bool) -> fmt::Result {
     let mut buffer = [MaybeUninit::uninit(); 1024];
     for chunk in bytes.chunks(buffer.len() / 2) {
         // Each chunk is at most half this fixed, nonempty buffer. Its
@@ -283,7 +305,7 @@ fn write_long<W: fmt::Write + ?Sized>(bytes: &[u8], dst: &mut W, upper: bool) ->
         // checked encoder's initialization boundary intact.
         let text =
             encode(chunk, &mut buffer, upper).expect("each chunk fits the fixed encoding buffer");
-        dst.write_str(text)?;
+        dst.write_hex_str(text)?;
     }
     Ok(())
 }

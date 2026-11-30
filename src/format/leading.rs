@@ -3,7 +3,7 @@ use crate::CheckCase;
 use core::fmt::{self, Alignment, Write as _};
 use core::mem::MaybeUninit;
 
-use super::{eq, Hex};
+use super::{eq, Hex, StrSink, WriteSink};
 
 /// A borrowed view of the leading hexadecimal digits selected by [`Hex::leading_digits`].
 /// Supports the same formatting flags as [`Hex`]. Use [`Self::encode_to`],
@@ -272,7 +272,7 @@ impl LeadingDigits<'_> {
     /// ```
     #[inline]
     pub fn write_to<W: fmt::Write + ?Sized>(&self, dst: &mut W) -> fmt::Result {
-        self.write_digits::<false, _>(dst)
+        self.write_digits::<false, _>(&mut WriteSink(dst))
     }
 
     /// Writes the selected uppercase digits directly to `dst` without
@@ -302,7 +302,7 @@ impl LeadingDigits<'_> {
     /// ```
     #[inline]
     pub fn write_upper_to<W: fmt::Write + ?Sized>(&self, dst: &mut W) -> fmt::Result {
-        self.write_digits::<true, _>(dst)
+        self.write_digits::<true, _>(&mut WriteSink(dst))
     }
 
     #[inline]
@@ -359,56 +359,61 @@ impl LeadingDigits<'_> {
     }
 
     #[inline]
-    fn write_digits<const UPPER: bool, W: fmt::Write + ?Sized>(&self, dst: &mut W) -> fmt::Result {
+    fn write_digits<const UPPER: bool, S: StrSink + ?Sized>(&self, dst: &mut S) -> fmt::Result {
         let bytes = self.hex.bytes;
         if bytes.is_empty() {
             return Ok(());
         }
         if bytes.len() <= 128 {
             let mut buffer = [MaybeUninit::uninit(); 256];
-            return dst.write_str(encode_chunk::<UPPER>(
-                bytes,
-                self.omit_low_nibble,
-                &mut buffer,
-            ));
+            let pair_digits = bytes.len() * 2;
+            // SAFETY: `bytes.len() <= 128`, so `pair_digits == bytes.len() * 2 <= 256`
+            // and `buffer[..pair_digits].len() == bytes.len() * 2`.
+            unsafe {
+                encode_prefix_uninit::<UPPER>(bytes, &mut buffer[..pair_digits]);
+            }
+            let visible = pair_digits.saturating_sub(usize::from(self.omit_low_nibble));
+            // SAFETY: `encode_prefix_uninit` initialized `..pair_digits` with ASCII hex
+            // digits, and `visible <= pair_digits`.
+            let text = unsafe {
+                core::str::from_utf8_unchecked(core::slice::from_raw_parts(
+                    buffer.as_ptr().cast(),
+                    visible,
+                ))
+            };
+            return dst.write_hex_str(text);
         }
         write_long::<UPPER, _>(bytes, self.omit_low_nibble, dst)
     }
 }
 
-#[inline]
-fn encode_chunk<'a, const UPPER: bool>(
-    chunk: &[u8],
-    trim_low_nibble: bool,
-    buffer: &'a mut [MaybeUninit<u8>],
-) -> &'a str {
-    let pair_digits = chunk.len() * 2;
-    let dst = &mut buffer[..pair_digits];
-    // SAFETY: `dst.len() == pair_digits == chunk.len() * 2`, satisfying
-    // `encode_prefix_uninit`'s 1:2 contract.
-    unsafe {
-        encode_prefix_uninit::<UPPER>(chunk, dst);
-    }
-    let visible = pair_digits - usize::from(trim_low_nibble);
-    // SAFETY: `encode_prefix_uninit` initialized `dst` with ASCII hex digits,
-    // and `visible <= pair_digits`.
-    unsafe {
-        core::str::from_utf8_unchecked(core::slice::from_raw_parts(dst.as_ptr().cast(), visible))
-    }
-}
-
 #[inline(never)]
-fn write_long<const UPPER: bool, W: fmt::Write + ?Sized>(
+fn write_long<const UPPER: bool, S: StrSink + ?Sized>(
     mut remaining: &[u8],
     omit_low_nibble: bool,
-    dst: &mut W,
+    dst: &mut S,
 ) -> fmt::Result {
     let mut buffer = [MaybeUninit::uninit(); 1024];
     while !remaining.is_empty() {
         let (chunk, tail) = remaining.split_at(remaining.len().min(buffer.len() / 2));
         remaining = tail;
+        let pair_digits = chunk.len() * 2;
+        // SAFETY: `chunk.len() <= buffer.len() / 2`, so `pair_digits == chunk.len() * 2`
+        // fits in `buffer` and matches `encode_prefix_uninit`'s 1:2 contract.
+        unsafe {
+            encode_prefix_uninit::<UPPER>(chunk, &mut buffer[..pair_digits]);
+        }
         let trim = omit_low_nibble && remaining.is_empty();
-        dst.write_str(encode_chunk::<UPPER>(chunk, trim, &mut buffer))?;
+        let visible = pair_digits.saturating_sub(usize::from(trim));
+        // SAFETY: `encode_prefix_uninit` initialized `..pair_digits` with ASCII hex
+        // digits, and `visible <= pair_digits`.
+        let text = unsafe {
+            core::str::from_utf8_unchecked(core::slice::from_raw_parts(
+                buffer.as_ptr().cast(),
+                visible,
+            ))
+        };
+        dst.write_hex_str(text)?;
     }
     Ok(())
 }

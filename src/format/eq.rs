@@ -216,7 +216,16 @@ pub(crate) unsafe fn eq_neon(src: &[u8], hex: &[u8], case: CheckCase) -> bool {
             return vmaxvq_u8(err) == 0;
         }
     }
-    // Long inputs: exit early on the first mismatching 16-byte block.
+    // Keep the streaming loop out of short hash comparisons so `eq_neon` stays small
+    // enough to inline into callers using multiple `CheckCase` policies.
+    // SAFETY: NEON is enabled by contract, `src.len() > 32`, and `hex.len() == src.len() * 2`.
+    unsafe { eq_neon_long(src, hex, table, ignore_case) }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline(never)]
+#[target_feature(enable = "neon")]
+unsafe fn eq_neon_long(src: &[u8], hex: &[u8], table: uint8x16_t, ignore_case: bool) -> bool {
     let (blocks, tail) = src.as_chunks::<16>();
     for (block_src, block_hex) in blocks.iter().zip(hex.as_chunks::<32>().0) {
         // SAFETY: Fixed 16:32 chunks and NEON is active.
