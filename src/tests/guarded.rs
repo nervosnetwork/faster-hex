@@ -78,11 +78,98 @@ fn selected_digits_stop_at_the_edge_of_both_slices() {
                 *byte = (i * 31 + 3) as u8;
             }
             let expected = hex::encode(&*bytes);
+            let expected_upper = hex::encode_upper(&*bytes);
             for digits in [expected.len().saturating_sub(1), expected.len()] {
                 for output_end in [false, true] {
                     let dst = output.slice_mut(digits, output_end);
                     let text = crate::Hex::new(bytes).leading_digits(digits).encode_to(dst);
                     assert_eq!(text.unwrap(), &expected[..digits]);
+                    let hex_lower = output.slice(digits, output_end);
+                    for case in [CheckCase::Lower, CheckCase::None] {
+                        assert!(crate::Hex::new(bytes)
+                            .leading_digits(digits)
+                            .eq_with_case(hex_lower, case));
+                        if digits == expected.len() {
+                            assert!(crate::Hex::new(bytes).eq_with_case(hex_lower, case));
+                        }
+                    }
+
+                    let dst = output.slice_mut(digits, output_end);
+                    // SAFETY: `MaybeUninit<u8>` has `u8`'s layout and `encode_to_uninit`
+                    // only writes initialized ASCII bytes.
+                    let dst_uninit = unsafe {
+                        std::slice::from_raw_parts_mut(dst.as_mut_ptr().cast(), dst.len())
+                    };
+                    assert_eq!(
+                        crate::Hex::new(bytes)
+                            .leading_digits(digits)
+                            .encode_to_uninit(dst_uninit)
+                            .unwrap(),
+                        &expected[..digits]
+                    );
+                    assert_eq!(
+                        crate::Hex::new(bytes)
+                            .leading_digits(digits)
+                            .encode_upper_to_uninit(dst_uninit)
+                            .unwrap(),
+                        &expected_upper[..digits]
+                    );
+                    let dst = output.slice_mut(digits, output_end);
+                    let text_upper = crate::Hex::new(bytes)
+                        .leading_digits(digits)
+                        .encode_upper_to(dst);
+                    assert_eq!(text_upper.unwrap(), &expected_upper[..digits]);
+
+                    // Exercise direct fmt::Write streaming right against the source guard page.
+                    let mut streamed = String::with_capacity(digits);
+                    crate::Hex::new(bytes)
+                        .leading_digits(digits)
+                        .write_to(&mut streamed)
+                        .unwrap();
+                    assert_eq!(streamed, &expected[..digits]);
+                    streamed.clear();
+                    crate::Hex::new(bytes)
+                        .leading_digits(digits)
+                        .write_upper_to(&mut streamed)
+                        .unwrap();
+                    assert_eq!(streamed, &expected_upper[..digits]);
+                    if digits == expected.len() {
+                        streamed.clear();
+                        crate::Hex::new(bytes).write_to(&mut streamed).unwrap();
+                        assert_eq!(streamed, expected);
+                        streamed.clear();
+                        crate::Hex::new(bytes)
+                            .write_upper_to(&mut streamed)
+                            .unwrap();
+                        assert_eq!(streamed, expected_upper);
+                    }
+
+                    // Exercise direct SIMD comparison right at both guard pages.
+                    let hex_slice = output.slice(digits, output_end);
+                    for case in [CheckCase::Upper, CheckCase::None] {
+                        assert!(crate::Hex::new(bytes)
+                            .leading_digits(digits)
+                            .eq_with_case(hex_slice, case));
+                        if digits == expected.len() {
+                            assert!(crate::Hex::new(bytes).eq_with_case(hex_slice, case));
+                        }
+                    }
+                    if digits > 0 {
+                        assert!(!crate::Hex::new(bytes)
+                            .leading_digits(digits)
+                            .eq_with_case(&hex_slice[..digits - 1], CheckCase::None));
+                        let dst = output.slice_mut(digits, output_end);
+                        dst[digits - 1] ^= 1;
+                        let corrupted = output.slice(digits, output_end);
+                        assert!(!crate::Hex::new(bytes)
+                            .leading_digits(digits)
+                            .eq_with_case(corrupted, CheckCase::None));
+                        if digits == expected.len() {
+                            assert!(
+                                !crate::Hex::new(bytes).eq_with_case(corrupted, CheckCase::None)
+                            );
+                        }
+                    }
                 }
             }
         }
@@ -200,6 +287,10 @@ fn conversions_and_checks_stop_at_guard_pages() {
             Some(backend) => backend.decode(src, dst, case),
             None => hex_decode_with_case(src, dst, case).is_ok(),
         };
+        let eq_hex = |src: &[u8], hex: &[u8], case| match backend {
+            Some(backend) => backend.eq_hex(src, hex, case),
+            None => crate::Hex::new(src).eq_with_case(hex, case),
+        };
         for len in (0..=257).chain([1023, 1024, 1025]) {
             let data: Vec<u8> = (0..len).map(|i| (i * 73 + i / 7) as u8).collect();
             for end in [false, true] {
@@ -246,6 +337,20 @@ fn conversions_and_checks_stop_at_guard_pages() {
                     encoded
                         .slice_mut(len * 2, end)
                         .copy_from_slice(expected.as_bytes());
+                    assert!(
+                        eq_hex(source.slice(len, end), encoded.slice(len * 2, end), case),
+                        "{}",
+                        name
+                    );
+                    assert!(
+                        eq_hex(
+                            source.slice(len, end),
+                            encoded.slice(len * 2, end),
+                            CheckCase::None,
+                        ),
+                        "{}",
+                        name
+                    );
                     assert!(decode(
                         encoded.slice(len * 2, end),
                         decoded.slice_mut(len, end),
@@ -278,6 +383,20 @@ fn conversions_and_checks_stop_at_guard_pages() {
                     }
                     if len != 0 {
                         encoded.slice_mut(len * 2, end)[len * 2 - 1] = b'!';
+                        assert!(
+                            !eq_hex(source.slice(len, end), encoded.slice(len * 2, end), case),
+                            "{}",
+                            name
+                        );
+                        assert!(
+                            !eq_hex(
+                                source.slice(len, end),
+                                encoded.slice(len * 2, end),
+                                CheckCase::None,
+                            ),
+                            "{}",
+                            name
+                        );
                         decoded.slice_mut(len, end).fill(0xa5);
                         let decoded_ok = decode(
                             encoded.slice(len * 2, end),

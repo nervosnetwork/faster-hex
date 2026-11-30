@@ -10,7 +10,7 @@ portable scalar fallback, and `no_std` support. Requires Rust 1.95 or later.
 
 ```toml
 [dependencies]
-faster-hex = "2.1"
+faster-hex = "2.2"
 ```
 
 ```rust
@@ -39,10 +39,22 @@ Use the repository's abbreviation length for a Git object ID, or choose a width
 for a log. Zero selects an empty prefix. A count beyond the end selects the
 whole input.
 
-`view.encode_to(dst)` writes one lowercase ASCII byte per selected digit. For
+`view.encode_to(dst)` and `view.encode_upper_to(dst)` write one ASCII byte per
+selected digit into `&mut [u8]`. `view.encode_to_uninit(dst)` and
+`view.encode_upper_to_uninit(dst)` (along with `hex_encode_uninit` and
+`hex_encode_upper_uninit`) write directly into `&mut [MaybeUninit<u8>]`—such as
+`[MaybeUninit::uninit(); N]` or `Vec::spare_capacity_mut()`—without
+pre-zeroing; when writing into `Vec::spare_capacity_mut()`, the returned
+`&mut str` is safe to use immediately while `Vec::len()` remains unchanged.
+`view.len()` returns the clamped digit count, and `Hex::eq_with_case` /
+`view.eq_with_case` compare raw bytes against ASCII hex without allocating or
+using a scratch buffer. `Hex::write_to` / `Hex::write_upper_to` (and
+`view.write_to` / `view.write_upper_to`) stream raw hex digits directly to any
+`core::fmt::Write`—including inside a custom `Display` or `LowerHex`
+implementation—without formatting flags or a nested `Formatter`. For
 `deadbeef1234`, seven digits use four input bytes and write `deadbee`. All
-twelve digits use six input bytes. Use `write!(out, "{view:#X}")`
-for formatted output or `hex_encode` for a complete value in a byte buffer.
+twelve digits use six input bytes. Use `write!(out, "{view:#X}")` for formatted
+output or `hex_encode` for a complete value in a byte buffer.
 
 Timings across prefix lengths are in the [2.1 benchmarks for SHA-1 and SHA-256](https://github.com/nervosnetwork/faster-hex/pull/77).
 

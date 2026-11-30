@@ -19,8 +19,8 @@ use crate::error::Error;
 // SIMD callers establish CPU/OS support and exactly twice the source length
 // in destination space. Kernels initialize every output byte as ASCII; only
 // encode() exposes the initialized prefix as a string.
-const TABLE_LOWER: &[u8; 16] = b"0123456789abcdef";
-const TABLE_UPPER: &[u8; 16] = b"0123456789ABCDEF";
+pub(crate) const TABLE_LOWER: &[u8; 16] = b"0123456789abcdef";
+pub(crate) const TABLE_UPPER: &[u8; 16] = b"0123456789ABCDEF";
 
 #[cfg(feature = "alloc")]
 #[inline]
@@ -224,6 +224,78 @@ pub fn hex_encode<'a>(src: &[u8], dst: &'a mut [u8]) -> Result<&'a mut str, Erro
 #[inline]
 pub fn hex_encode_upper<'a>(src: &[u8], dst: &'a mut [u8]) -> Result<&'a mut str, Error> {
     hex_encode_custom(src, dst, true)
+}
+
+/// Encodes all of `src` as lowercase hex into uninitialized storage without allocation.
+///
+/// This is the [`MaybeUninit`] counterpart of [`hex_encode`], allowing callers
+/// to use stack buffers such as `[MaybeUninit::uninit(); 64]` or
+/// `Vec::spare_capacity_mut()` without pre-zeroing them or writing `unsafe`
+/// code. When writing into `Vec::spare_capacity_mut()`, the returned `&mut str`
+/// is safe to use immediately while `Vec::len()` remains unchanged. Every input
+/// byte produces two ASCII digits. `dst` must have room for at least
+/// `src.len() * 2` bytes; spare capacity beyond the written prefix is left
+/// untouched. The returned mutable string covers only the initialized prefix
+/// and borrows only `dst`, so `src` can be dropped or reused while the result
+/// is still in use.
+///
+/// No prefix or separators are written. Empty input returns an empty string and
+/// leaves `dst` untouched. For uppercase digits, use [`hex_encode_upper_uninit`].
+///
+/// # Errors
+///
+/// Returns [`Error::Overflow`] if the encoded length cannot be represented as a
+/// `usize`, or [`Error::OutputTooSmall`] if `dst` is too short. Its `required`
+/// field is the full output size in bytes. No bytes in `dst` are written on
+/// either error.
+///
+/// # Examples
+///
+/// ```
+/// use core::mem::MaybeUninit;
+/// use faster_hex::hex_encode_uninit;
+///
+/// let mut destination = [MaybeUninit::uninit(); 8];
+/// let text = hex_encode_uninit(&[0, 0xab, 0xcd], &mut destination)?;
+/// assert_eq!(text, "00abcd");
+/// # Ok::<(), faster_hex::Error>(())
+/// ```
+#[inline]
+pub fn hex_encode_uninit<'a>(
+    src: &[u8],
+    dst: &'a mut [MaybeUninit<u8>],
+) -> Result<&'a mut str, Error> {
+    encode(src, dst, false)
+}
+
+/// Encodes all of `src` as uppercase hex into uninitialized storage without allocation.
+///
+/// This has the same length, borrowing, and untouched-spare-capacity guarantees
+/// as [`hex_encode_uninit`], using `A` through `F` instead of `a` through `f`.
+///
+/// # Errors
+///
+/// Returns [`Error::Overflow`] or [`Error::OutputTooSmall`] under the same
+/// conditions as [`hex_encode_uninit`]. No bytes in `dst` are written on error.
+///
+/// # Examples
+///
+/// ```
+/// use core::mem::MaybeUninit;
+///
+/// let mut destination = [MaybeUninit::uninit(); 6];
+/// assert_eq!(
+///     faster_hex::hex_encode_upper_uninit(&[0, 0xab, 0xff], &mut destination)?,
+///     "00ABFF"
+/// );
+/// # Ok::<(), faster_hex::Error>(())
+/// ```
+#[inline]
+pub fn hex_encode_upper_uninit<'a>(
+    src: &[u8],
+    dst: &'a mut [MaybeUninit<u8>],
+) -> Result<&'a mut str, Error> {
+    encode(src, dst, true)
 }
 
 /// Appends lowercase hexadecimal digits to `dst` and returns the appended suffix.
@@ -532,17 +604,14 @@ unsafe fn encode_neon_8(src: &[u8; 8], dst: &mut [MaybeUninit<u8>; 16], table: u
 
 // `[[u8; 2]; 256]` has natural alignment 1; aligning the promoted constant keeps
 // every 16-bit pair load naturally aligned without adding an rlib static symbol.
-#[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
 #[repr(align(64))]
-struct PrefixPairs([[u8; 2]; 256]);
+pub(crate) struct PrefixPairs(pub(crate) [[u8; 2]; 256]);
 
-// Selected-prefix encoding keeps short hash prefixes (<= 32 bytes) on direct
+// Selected-prefix encoding and direct hex comparison keep short inputs on direct
 // NEON / pair-table paths without touching 2.0's complete-slice encoders or
 // exporting 2.0's internal static tables from the rlib.
-#[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
-const PREFIX_PAIRS_LOWER: &PrefixPairs = &PrefixPairs(encode_pairs(TABLE_LOWER));
-#[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
-const PREFIX_PAIRS_UPPER: &PrefixPairs = &PrefixPairs(encode_pairs(TABLE_UPPER));
+pub(crate) const PREFIX_PAIRS_LOWER: &PrefixPairs = &PrefixPairs(encode_pairs(TABLE_LOWER));
+pub(crate) const PREFIX_PAIRS_UPPER: &PrefixPairs = &PrefixPairs(encode_pairs(TABLE_UPPER));
 
 #[inline]
 #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
@@ -636,7 +705,6 @@ unsafe fn encode_prefix_neon<const UPPER: bool>(src: &[u8], dst: &mut [MaybeUnin
         return;
     }
     if len <= 32 {
-        // First and last vectors cover a 16..=32 byte prefix without a loop.
         // SAFETY: `16 <= len <= 32` and `dst_len == len * 2 >= 32`.
         unsafe {
             encode_neon_16(&*src.as_ptr().cast(), &mut *dst.as_mut_ptr().cast(), table);
@@ -671,44 +739,61 @@ unsafe fn encode_prefix_neon<const UPPER: bool>(src: &[u8], dst: &mut [MaybeUnin
 }
 
 #[inline]
-pub(crate) fn encode_prefix<'a>(src: &[u8], dst: &'a mut [u8]) -> Result<&'a mut str, Error> {
+pub(crate) fn encode_prefix<'a, const UPPER: bool>(
+    src: &[u8],
+    dst: &'a mut [MaybeUninit<u8>],
+) -> Result<&'a mut str, Error> {
     let required = src.len().checked_mul(2).ok_or(Error::Overflow)?;
     let output = dst
         .get_mut(..required)
         .ok_or(Error::OutputTooSmall { required })?;
-    // SAFETY: MaybeUninit<u8> has u8's layout, `uninit.len() == required == src.len() * 2`,
-    // and `encode_prefix_uninit` initializes every byte with ASCII hex digits.
+    // SAFETY: `output.len() == required == src.len() * 2`, `MaybeUninit<u8>` has `u8`'s
+    // layout, and `encode_prefix_uninit` initializes every byte with ASCII hex digits.
     unsafe {
-        let uninit = core::slice::from_raw_parts_mut(output.as_mut_ptr().cast(), required);
-        encode_prefix_uninit::<false>(src, uninit);
-        Ok(core::str::from_utf8_unchecked_mut(output))
+        encode_prefix_uninit::<UPPER>(src, output);
+        Ok(core::str::from_utf8_unchecked_mut(
+            core::slice::from_raw_parts_mut(output.as_mut_ptr().cast(), required),
+        ))
     }
 }
 
 // An odd digit count always selects at least the high nibble of the last byte.
 #[inline]
-pub(crate) fn encode_prefix_odd<'a>(src: &[u8], dst: &'a mut [u8]) -> Result<&'a mut str, Error> {
+pub(crate) fn encode_prefix_odd<'a, const UPPER: bool>(
+    src: &[u8],
+    dst: &'a mut [MaybeUninit<u8>],
+) -> Result<&'a mut str, Error> {
     let (&last, pairs) = src.split_last().expect("an odd prefix selects a byte");
     let pair_digits = pairs.len() * 2;
     let required = pair_digits + 1;
     let output = dst
         .get_mut(..required)
         .ok_or(Error::OutputTooSmall { required })?;
-    // SAFETY: MaybeUninit<u8> has u8's layout, `uninit.len() == pair_digits == pairs.len() * 2`,
-    // and `encode_prefix_uninit` initializes every byte with ASCII hex digits.
+    // SAFETY: `output[..pair_digits].len() == pairs.len() * 2`, and
+    // `encode_prefix_uninit` initializes every byte in that prefix as ASCII.
     unsafe {
-        let uninit = core::slice::from_raw_parts_mut(output.as_mut_ptr().cast(), pair_digits);
-        encode_prefix_uninit::<false>(pairs, uninit);
+        encode_prefix_uninit::<UPPER>(pairs, &mut output[..pair_digits]);
     }
     #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
     {
-        output[pair_digits] = PREFIX_PAIRS_LOWER.0[usize::from(last)][0];
+        let table = if UPPER {
+            &PREFIX_PAIRS_UPPER.0
+        } else {
+            &PREFIX_PAIRS_LOWER.0
+        };
+        output[pair_digits].write(table[usize::from(last)][0]);
     }
     #[cfg(not(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")))]
     {
-        output[pair_digits] = TABLE_LOWER[usize::from(last >> 4)];
+        let table = if UPPER { TABLE_UPPER } else { TABLE_LOWER };
+        output[pair_digits].write(table[usize::from(last >> 4)]);
     }
-    // SAFETY: `encode_prefix_uninit` wrote the complete pairs as ASCII, and the final
-    // byte came from an ASCII lowercase hex table.
-    Ok(unsafe { core::str::from_utf8_unchecked_mut(output) })
+    // SAFETY: `encode_prefix_uninit` wrote the complete pairs as ASCII, `output[pair_digits]`
+    // was written from an ASCII hex table, and `MaybeUninit<u8>` has `u8`'s layout.
+    Ok(unsafe {
+        core::str::from_utf8_unchecked_mut(core::slice::from_raw_parts_mut(
+            output.as_mut_ptr().cast(),
+            required,
+        ))
+    })
 }

@@ -1,4 +1,5 @@
 use crate::encode::encode;
+use crate::CheckCase;
 use core::fmt::{self, Alignment, Write};
 use core::mem::MaybeUninit;
 
@@ -80,6 +81,127 @@ impl<'a> Hex<'a> {
         Self { bytes }
     }
 
+    /// Returns whether `hex` is the exact hexadecimal encoding of these bytes
+    /// under `case`, without allocating or writing to a temporary buffer.
+    ///
+    /// Every input byte must match two ASCII hex digits in `hex` with no `0x`
+    /// prefix, whitespace, or separators. Empty bytes match only an empty `hex`
+    /// slice. [`CheckCase::None`] accepts mixed case; [`CheckCase::Lower`] and
+    /// [`CheckCase::Upper`] require lowercase or uppercase letters respectively.
+    ///
+    /// # Security
+    ///
+    /// This comparison optimizes for throughput and is **not** constant-time:
+    /// it may return early on length mismatch or mismatching blocks and uses
+    /// lookup tables on scalar/short paths. Do not use it to compare secrets,
+    /// MACs, or authentication tags.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use faster_hex::{CheckCase, Hex};
+    ///
+    /// let hex = Hex::new(&[0x00, 0xab, 0xcd]);
+    /// assert!(hex.eq_with_case(b"00abcd", CheckCase::Lower));
+    /// assert!(!hex.eq_with_case(b"00ABCD", CheckCase::Lower));
+    /// assert!(hex.eq_with_case(b"00ABCD", CheckCase::Upper));
+    /// assert!(hex.eq_with_case(b"00aBcD", CheckCase::None));
+    /// assert!(!hex.eq_with_case(b"00ab", CheckCase::None));
+    /// ```
+    #[inline]
+    pub fn eq_with_case(&self, hex: &[u8], case: CheckCase) -> bool {
+        if self.bytes.len().checked_mul(2) != Some(hex.len()) {
+            return false;
+        }
+        eq::eq_hex_bytes(self.bytes, hex, case)
+    }
+
+    /// Writes lowercase hexadecimal digits directly to `dst` without allocation
+    /// or formatting flags.
+    ///
+    /// Unlike [`Display`](fmt::Display) and [`LowerHex`](fmt::LowerHex), this
+    /// writes raw hex digits through [`fmt::Write`] and ignores any
+    /// [`fmt::Formatter`] flags such as `#`, `+`, width, alignment, or padding.
+    /// This avoids creating a nested formatter when implementing custom
+    /// formatting traits or writing directly into a [`fmt::Write`] buffer.
+    ///
+    /// Empty input returns `Ok(())` without writing to `dst`. For uppercase
+    /// digits, use [`Self::write_upper_to`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`fmt::Error`] immediately if `dst.write_str` fails, without
+    /// attempting further writes. Text already accepted by `dst` remains
+    /// written.
+    ///
+    /// # Examples
+    ///
+    /// Write directly into any [`fmt::Write`] destination:
+    ///
+    /// ```
+    /// use faster_hex::Hex;
+    ///
+    /// let mut out = String::from("0x");
+    /// Hex::new(&[0, 0xab, 0xcd]).write_to(&mut out)?;
+    /// assert_eq!(out, "0x00abcd");
+    /// # Ok::<(), core::fmt::Error>(())
+    /// ```
+    ///
+    /// Implement a custom [`LowerHex`](core::fmt::LowerHex) without
+    /// propagating width or padding flags or creating a nested formatter:
+    ///
+    /// ```
+    /// use core::fmt;
+    /// use faster_hex::Hex;
+    ///
+    /// struct Hash([u8; 3]);
+    ///
+    /// impl fmt::LowerHex for Hash {
+    ///     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    ///         if f.alternate() {
+    ///             f.write_str("0x")?;
+    ///         }
+    ///         Hex::new(&self.0).write_to(f)
+    ///     }
+    /// }
+    ///
+    /// let hash = Hash([0, 0xab, 0xcd]);
+    /// assert_eq!(format!("{hash:#x}"), "0x00abcd");
+    /// assert_eq!(format!("{hash:>20x}"), "00abcd");
+    /// ```
+    #[inline]
+    pub fn write_to<W: fmt::Write + ?Sized>(&self, dst: &mut W) -> fmt::Result {
+        self.write_hex(&mut WriteSink(dst), false)
+    }
+
+    /// Writes uppercase hexadecimal digits directly to `dst` without allocation
+    /// or formatting flags.
+    ///
+    /// This is the uppercase counterpart of [`Self::write_to`], using `A`
+    /// through `F` instead of `a` through `f`. Empty input returns `Ok(())`
+    /// without writing to `dst`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`fmt::Error`] immediately if `dst.write_str` fails, without
+    /// attempting further writes. Text already accepted by `dst` remains
+    /// written.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use faster_hex::Hex;
+    ///
+    /// let mut out = String::new();
+    /// Hex::new(&[0, 0xab, 0xcd]).write_upper_to(&mut out)?;
+    /// assert_eq!(out, "00ABCD");
+    /// # Ok::<(), core::fmt::Error>(())
+    /// ```
+    #[inline]
+    pub fn write_upper_to<W: fmt::Write + ?Sized>(&self, dst: &mut W) -> fmt::Result {
+        self.write_hex(&mut WriteSink(dst), true)
+    }
+
     fn format(&self, f: &mut fmt::Formatter<'_>, upper: bool) -> fmt::Result {
         // The usual hash/logging format has no field width. It needs neither
         // encoded-length arithmetic nor alignment/padding calculations.
@@ -136,7 +258,7 @@ impl<'a> Hex<'a> {
     }
 
     #[inline]
-    fn write_hex(&self, f: &mut fmt::Formatter<'_>, upper: bool) -> fmt::Result {
+    fn write_hex<S: StrSink + ?Sized>(&self, dst: &mut S, upper: bool) -> fmt::Result {
         if self.bytes.is_empty() {
             return Ok(());
         }
@@ -145,25 +267,47 @@ impl<'a> Hex<'a> {
             let mut buffer = [MaybeUninit::uninit(); 256];
             let text = encode(self.bytes, &mut buffer, upper)
                 .expect("short input fits the fixed encoding buffer");
-            return f.write_str(text);
+            return dst.write_hex_str(text);
         }
-        self.write_long(f, upper)
+        write_long(self.bytes, dst, upper)
     }
+}
 
-    // Keep the larger scratch space and streaming loop out of short hash calls.
-    #[inline(never)]
-    fn write_long(&self, f: &mut fmt::Formatter<'_>, upper: bool) -> fmt::Result {
-        let mut buffer = [MaybeUninit::uninit(); 1024];
-        for chunk in self.bytes.chunks(buffer.len() / 2) {
-            // Each chunk is at most half this fixed, nonempty buffer. Its
-            // encoded length cannot overflow or exceed capacity. Keep the
-            // checked encoder's initialization boundary intact.
-            let text = encode(chunk, &mut buffer, upper)
-                .expect("each chunk fits the fixed encoding buffer");
-            f.write_str(text)?;
-        }
-        Ok(())
+// Select `Formatter::write_str` directly for formatting traits and
+// `fmt::Write::write_str` for arbitrary writers.
+trait StrSink {
+    fn write_hex_str(&mut self, text: &str) -> fmt::Result;
+}
+
+impl StrSink for fmt::Formatter<'_> {
+    #[inline(always)]
+    fn write_hex_str(&mut self, text: &str) -> fmt::Result {
+        fmt::Formatter::write_str(self, text)
     }
+}
+
+struct WriteSink<'a, W: fmt::Write + ?Sized>(&'a mut W);
+
+impl<W: fmt::Write + ?Sized> StrSink for WriteSink<'_, W> {
+    #[inline(always)]
+    fn write_hex_str(&mut self, text: &str) -> fmt::Result {
+        self.0.write_str(text)
+    }
+}
+
+// Keep the larger scratch space and streaming loop out of short hash calls.
+#[inline(never)]
+fn write_long<S: StrSink + ?Sized>(bytes: &[u8], dst: &mut S, upper: bool) -> fmt::Result {
+    let mut buffer = [MaybeUninit::uninit(); 1024];
+    for chunk in bytes.chunks(buffer.len() / 2) {
+        // Each chunk is at most half this fixed, nonempty buffer. Its
+        // encoded length cannot overflow or exceed capacity. Keep the
+        // checked encoder's initialization boundary intact.
+        let text =
+            encode(chunk, &mut buffer, upper).expect("each chunk fits the fixed encoding buffer");
+        dst.write_hex_str(text)?;
+    }
+    Ok(())
 }
 
 fn write_fill(f: &mut fmt::Formatter<'_>, fill: char, mut count: usize) -> fmt::Result {
@@ -206,5 +350,6 @@ impl fmt::UpperHex for Hex<'_> {
     }
 }
 
+pub(crate) mod eq;
 mod leading;
 pub use leading::LeadingDigits;

@@ -183,6 +183,28 @@ mod kernels {
                                 "{}",
                                 name
                             );
+                            let case = if upper {
+                                CheckCase::Upper
+                            } else {
+                                CheckCase::Lower
+                            };
+                            assert!(
+                                backend.eq_hex(input, &hex_source[source_offset..], case),
+                                "{}, len={}, case={:?}",
+                                name,
+                                len,
+                                case
+                            );
+                            assert!(
+                                backend.eq_hex(
+                                    input,
+                                    &hex_source[source_offset..],
+                                    CheckCase::None
+                                ),
+                                "{}, len={}, case=None",
+                                name,
+                                len
+                            );
                             decoded.fill(0xa5);
                             assert!(backend.decode_owned(
                                 &hex_source[source_offset..],
@@ -299,6 +321,85 @@ mod kernels {
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn forced_backends_eq_hex_checks_every_nibble_and_case() {
+        let lower_digits = b"0123456789abcdef";
+        let upper_digits = b"0123456789ABCDEF";
+        for backend in backends() {
+            let name = backend.name();
+            // Cover scalar, NEON 8B/16B/32B+, SSE4.1 single/multi-block + tail, and AVX2 32B/33B/64B/65B.
+            for len in [1, 8, 15, 16, 20, 31, 32, 33, 64, 65] {
+                let src: Vec<u8> = (0..len).map(|i| (i * 53 + 0x0a) as u8).collect();
+                let lower = hex::encode(&src).into_bytes();
+                let upper = hex::encode_upper(&src).into_bytes();
+                let mut mixed = lower.clone();
+                for (i, b) in mixed.iter_mut().enumerate() {
+                    if i % 2 == 0 {
+                        *b = b.to_ascii_uppercase();
+                    }
+                }
+                assert!(
+                    backend.eq_hex(&src, &lower, CheckCase::Lower),
+                    "{} {}",
+                    name,
+                    len
+                );
+                assert!(
+                    backend.eq_hex(&src, &lower, CheckCase::None),
+                    "{} {}",
+                    name,
+                    len
+                );
+                assert!(
+                    backend.eq_hex(&src, &upper, CheckCase::Upper),
+                    "{} {}",
+                    name,
+                    len
+                );
+                assert!(
+                    backend.eq_hex(&src, &upper, CheckCase::None),
+                    "{} {}",
+                    name,
+                    len
+                );
+                assert!(
+                    backend.eq_hex(&src, &mixed, CheckCase::None),
+                    "{} {}",
+                    name,
+                    len
+                );
+
+                // Exhaustively check all 256 byte candidates at head and tail nibbles.
+                for pos in [0, 1, len * 2 - 2, len * 2 - 1] {
+                    let byte = src[pos / 2];
+                    let nibble = if pos % 2 == 0 { byte >> 4 } else { byte & 15 };
+                    let lo = lower_digits[usize::from(nibble)];
+                    let up = upper_digits[usize::from(nibble)];
+                    for case in [CheckCase::Lower, CheckCase::Upper, CheckCase::None] {
+                        let mut hex_buf = match case {
+                            CheckCase::Upper => upper.clone(),
+                            CheckCase::Lower => lower.clone(),
+                            CheckCase::None => mixed.clone(),
+                        };
+                        for candidate in 0u8..=255 {
+                            hex_buf[pos] = candidate;
+                            let expected = match case {
+                                CheckCase::Lower => candidate == lo,
+                                CheckCase::Upper => candidate == up,
+                                CheckCase::None => candidate == lo || candidate == up,
+                            };
+                            assert_eq!(
+                                backend.eq_hex(&src, &hex_buf, case),
+                                expected,
+                                "{name} len={len} pos={pos} candidate={candidate:#x} case={case:?}"
+                            );
                         }
                     }
                 }

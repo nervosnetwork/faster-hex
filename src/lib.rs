@@ -22,11 +22,13 @@
 //!
 //! | Destination or task | API |
 //! | --- | --- |
-//! | Encode into a byte buffer | [`hex_encode`], [`hex_encode_upper`] |
+//! | Encode into a byte buffer | [`hex_encode`], [`hex_encode_upper`], [`hex_encode_uninit`], [`hex_encode_upper_uninit`] |
 //! | Decode into a byte buffer | [`hex_decode`], [`hex_decode_with_case`] |
 //! | Decode an exact-length array | [`hex_decode_array`], [`hex_decode_array_with_case`] |
 //! | Format borrowed bytes into text | [`Hex`] with [`Display`](core::fmt::Display), [`LowerHex`](core::fmt::LowerHex) or [`UpperHex`](core::fmt::UpperHex) |
-//! | Format the first few hex digits or write them into a buffer | [`Hex::leading_digits`], [`LeadingDigits::encode_to`] |
+//! | Write raw hex digits directly to any [`fmt::Write`](core::fmt::Write) | [`Hex::write_to`], [`Hex::write_upper_to`], [`LeadingDigits::write_to`], [`LeadingDigits::write_upper_to`] |
+//! | Format the first few hex digits or write them into a buffer | [`Hex::leading_digits`], [`LeadingDigits::encode_to`], [`LeadingDigits::encode_to_uninit`], [`LeadingDigits::encode_upper_to`], [`LeadingDigits::encode_upper_to_uninit`] |
+//! | Compare raw bytes against hex text without a buffer | [`Hex::eq_with_case`], [`LeadingDigits::eq_with_case`] |
 //! | Check characters without decoding | [`hex_check`], [`hex_check_with_case`] |
 //! | Validate complete byte pairs with error positions | [`hex_validate`] |
 //!
@@ -92,8 +94,9 @@
 //! # Security
 //!
 //! This crate optimizes for throughput and is **not** constant-time: scalar and
-//! short-input paths index lookup tables by input bytes, and decoders/validators
-//! return early on the first invalid block. [`Error::InvalidChar`] also includes
+//! short-input paths index lookup tables by input bytes, and decoders, validators,
+//! and [`Hex::eq_with_case`] / [`LeadingDigits::eq_with_case`] comparisons may
+//! return early on mismatching blocks. [`Error::InvalidChar`] also includes
 //! the offending input byte in diagnostics; avoid logging raw codec errors for
 //! secret inputs. Formatting, Serde and owned/append decoding buffers are not
 //! zeroized. When decoding untrusted input, enforce raw input size limits at
@@ -202,7 +205,7 @@ pub use crate::decode::{
     hex_check, hex_check_with_case, hex_decode, hex_decode_array, hex_decode_array_with_case,
     hex_decode_with_case, hex_validate, CheckCase,
 };
-pub use crate::encode::{hex_encode, hex_encode_upper};
+pub use crate::encode::{hex_encode, hex_encode_uninit, hex_encode_upper, hex_encode_upper_uninit};
 
 #[cfg(feature = "alloc")]
 pub use crate::encode::{hex_append, hex_append_upper, hex_string, hex_string_upper};
