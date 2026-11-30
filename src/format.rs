@@ -1,4 +1,5 @@
 use crate::encode::encode;
+use crate::CheckCase;
 use core::fmt::{self, Alignment, Write};
 use core::mem::MaybeUninit;
 
@@ -78,6 +79,40 @@ impl<'a> Hex<'a> {
     /// ```
     pub const fn new(bytes: &'a [u8]) -> Self {
         Self { bytes }
+    }
+
+    /// Returns whether `hex` is the exact hexadecimal encoding of these bytes
+    /// under `case`, without allocating or writing to a temporary buffer.
+    ///
+    /// Every input byte must match two ASCII hex digits in `hex` with no `0x`
+    /// prefix, whitespace, or separators. Empty bytes match only an empty `hex`
+    /// slice. [`CheckCase::None`] accepts mixed case; [`CheckCase::Lower`] and
+    /// [`CheckCase::Upper`] require lowercase or uppercase letters respectively.
+    ///
+    /// # Security
+    ///
+    /// This comparison optimizes for throughput and is **not** constant-time:
+    /// it returns early on length mismatch and on the first mismatching block.
+    /// Do not use it to compare secrets, MACs, or authentication tags.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use faster_hex::{CheckCase, Hex};
+    ///
+    /// let hex = Hex::new(&[0x00, 0xab, 0xcd]);
+    /// assert!(hex.eq_with_case(b"00abcd", CheckCase::Lower));
+    /// assert!(!hex.eq_with_case(b"00ABCD", CheckCase::Lower));
+    /// assert!(hex.eq_with_case(b"00ABCD", CheckCase::Upper));
+    /// assert!(hex.eq_with_case(b"00aBcD", CheckCase::None));
+    /// assert!(!hex.eq_with_case(b"00ab", CheckCase::None));
+    /// ```
+    #[inline]
+    pub fn eq_with_case(&self, hex: &[u8], case: CheckCase) -> bool {
+        if self.bytes.len().checked_mul(2) != Some(hex.len()) {
+            return false;
+        }
+        eq::eq_hex_bytes(self.bytes, hex, case)
     }
 
     fn format(&self, f: &mut fmt::Formatter<'_>, upper: bool) -> fmt::Result {
@@ -206,5 +241,6 @@ impl fmt::UpperHex for Hex<'_> {
     }
 }
 
+mod eq;
 mod leading;
 pub use leading::LeadingDigits;

@@ -1,5 +1,6 @@
 use core::fmt::{self, Write};
-use faster_hex::Hex;
+use core::mem::MaybeUninit;
+use faster_hex::{CheckCase, Hex};
 
 // Use the standard formatter's integer padding as an independent flag oracle.
 struct Digits<'a>(&'a str);
@@ -128,9 +129,12 @@ fn leading_digits_clamp_and_preserve_flags_across_chunk_boundaries() {
 
 #[test]
 fn selected_digits_encode_into_exact_storage_and_preserve_spare_bytes() {
-    for len in [0, 1, 2, 7, 8, 15, 16, 17, 31, 32, 33, 64, 65, 129, 513] {
+    for len in [
+        0, 1, 2, 7, 8, 15, 16, 17, 19, 20, 21, 24, 31, 32, 33, 64, 65, 129, 513,
+    ] {
         let bytes: Vec<_> = (0..len).map(|i| (i * 31 + 3) as u8).collect();
         let full = hex::encode(&bytes);
+        let full_upper = hex::encode_upper(&bytes);
         for digits in [
             0,
             1,
@@ -142,18 +146,213 @@ fn selected_digits_encode_into_exact_storage_and_preserve_spare_bytes() {
         ] {
             let view = Hex::new(&bytes).leading_digits(digits);
             let expected = &full[..digits.min(full.len())];
+            let expected_upper = &full_upper[..digits.min(full_upper.len())];
+            assert_eq!(view.len(), expected.len());
+            assert_eq!(view.is_empty(), expected.is_empty());
             for extra in [0, 5] {
                 let mut buf = vec![0xff; 1 + expected.len() + extra];
                 assert_eq!(view.encode_to(&mut buf[1..]).unwrap(), expected);
                 assert_eq!(buf[0], 0xff);
                 assert!(buf[1 + expected.len()..].iter().all(|&b| b == 0xff));
+
+                let mut buf_upper = vec![0xff; 1 + expected_upper.len() + extra];
+                assert_eq!(
+                    view.encode_upper_to(&mut buf_upper[1..]).unwrap(),
+                    expected_upper
+                );
+                assert_eq!(buf_upper[0], 0xff);
+                assert!(buf_upper[1 + expected_upper.len()..]
+                    .iter()
+                    .all(|&b| b == 0xff));
+
+                // Truly uninitialized storage exercises Miri uninit-read detection.
+                let mut uninit = vec![MaybeUninit::uninit(); expected.len() + extra];
+                assert_eq!(view.encode_to_uninit(&mut uninit).unwrap(), expected);
+                let mut uninit_upper = vec![MaybeUninit::uninit(); expected_upper.len() + extra];
+                assert_eq!(
+                    view.encode_upper_to_uninit(&mut uninit_upper).unwrap(),
+                    expected_upper
+                );
             }
             if !expected.is_empty() {
                 let mut short = vec![0xa5; expected.len() - 1];
                 assert!(matches!(view.encode_to(&mut short),
                     Err(faster_hex::Error::OutputTooSmall { required, .. }) if required == expected.len()));
                 assert!(short.iter().all(|&b| b == 0xa5));
+                assert!(matches!(view.encode_upper_to(&mut short),
+                    Err(faster_hex::Error::OutputTooSmall { required, .. }) if required == expected.len()));
+                assert!(short.iter().all(|&b| b == 0xa5));
+
+                let mut short_uninit = vec![MaybeUninit::new(0xa5); expected.len() - 1];
+                assert!(matches!(view.encode_to_uninit(&mut short_uninit),
+                    Err(faster_hex::Error::OutputTooSmall { required, .. }) if required == expected.len()));
+                assert!(matches!(view.encode_upper_to_uninit(&mut short_uninit),
+                    Err(faster_hex::Error::OutputTooSmall { required, .. }) if required == expected.len()));
+                assert!(short_uninit.iter().all(|b| {
+                    // SAFETY: All entries stayed initialized with `0xa5`.
+                    let byte = unsafe { b.assume_init() };
+                    byte == 0xa5
+                }));
             }
+        }
+    }
+}
+
+#[test]
+fn eq_with_case_matches_exact_bytes_and_rejects_every_non_matching_byte() {
+    // Exhaustively check all 16 nibbles x all 256 candidate ASCII/non-ASCII bytes
+    // in both scalar (1B) and SIMD (8B, 16B, 20B, 32B, 33B) paths.
+    let lower_digits = b"0123456789abcdef";
+    let upper_digits = b"0123456789ABCDEF";
+    let candidates: Vec<u8> = if cfg!(miri) {
+        vec![
+            0x00, 0x10, 0x11, 0x19, 0x20, b'/', b'0', b'1', b'9', b':', b'@', b'A', b'F', b'G',
+            b'`', b'a', b'f', b'g', 0x7f, 0x80, 0xff,
+        ]
+    } else {
+        (0u8..=255).collect()
+    };
+    let lengths: &[usize] = if cfg!(miri) {
+        &[1, 20]
+    } else {
+        &[1, 8, 20, 32]
+    };
+    for nibble in 0u8..16 {
+        let byte = (nibble << 4) | (15 - nibble);
+        let lo_hi = lower_digits[usize::from(nibble)];
+        let lo_lo = lower_digits[usize::from(15 - nibble)];
+        let up_hi = upper_digits[usize::from(nibble)];
+        let up_lo = upper_digits[usize::from(15 - nibble)];
+        for &candidate in &candidates {
+            for case in [CheckCase::Lower, CheckCase::Upper, CheckCase::None] {
+                let expect_hi = match case {
+                    CheckCase::Lower => candidate == lo_hi,
+                    CheckCase::Upper => candidate == up_hi,
+                    CheckCase::None => candidate == lo_hi || candidate == up_hi,
+                };
+                let expect_lo = match case {
+                    CheckCase::Lower => candidate == lo_lo,
+                    CheckCase::Upper => candidate == up_lo,
+                    CheckCase::None => candidate == lo_lo || candidate == up_lo,
+                };
+                let valid_lo = if case == CheckCase::Upper {
+                    up_lo
+                } else {
+                    lo_lo
+                };
+                let valid_hi = if case == CheckCase::Upper {
+                    up_hi
+                } else {
+                    lo_hi
+                };
+                // Odd 1-digit prefix checks high nibble directly.
+                assert_eq!(
+                    Hex::new(&[byte])
+                        .leading_digits(1)
+                        .eq_with_case(&[candidate], case),
+                    expect_hi,
+                    "odd nibble {nibble:#x} candidate {candidate:#x} case {case:?}"
+                );
+                // Scalar 1-byte and SIMD 8B / 20B / 32B checks.
+                for &len in lengths {
+                    let src = vec![byte; len];
+                    let mut hex = Vec::with_capacity(len * 2);
+                    for _ in 0..len {
+                        hex.push(valid_hi);
+                        hex.push(valid_lo);
+                    }
+                    let pos = (len - 1) * 2;
+                    hex[pos] = candidate;
+                    assert_eq!(
+                        Hex::new(&src).eq_with_case(&hex, case),
+                        expect_hi,
+                        "len {len} hi nibble {nibble:#x} candidate {candidate:#x} case {case:?}"
+                    );
+                    hex[pos] = valid_hi;
+                    hex[pos + 1] = candidate;
+                    assert_eq!(
+                        Hex::new(&src).eq_with_case(&hex, case),
+                        expect_lo,
+                        "len {len} lo nibble {nibble:#x} candidate {candidate:#x} case {case:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn eq_with_case_covers_lengths_mixed_case_and_single_byte_corruptions() {
+    assert!(Hex::new(&[]).eq_with_case(b"", CheckCase::Lower));
+    assert!(Hex::new(&[]).eq_with_case(b"", CheckCase::Upper));
+    assert!(Hex::new(&[]).eq_with_case(b"", CheckCase::None));
+    assert!(!Hex::new(&[]).eq_with_case(b"0", CheckCase::None));
+    assert!(Hex::new(&[0xab])
+        .leading_digits(0)
+        .eq_with_case(b"", CheckCase::Lower));
+    assert!(!Hex::new(&[0xab])
+        .leading_digits(0)
+        .eq_with_case(b"a", CheckCase::None));
+
+    for len in [
+        1, 2, 4, 7, 8, 12, 15, 16, 17, 19, 20, 21, 24, 31, 32, 33, 48, 64, 65, 129,
+    ] {
+        let src: Vec<u8> = (0..len).map(|i| (i * 53 + 0x0a) as u8).collect();
+        let lower = hex::encode(&src).into_bytes();
+        let upper = hex::encode_upper(&src).into_bytes();
+        let mut mixed = lower.clone();
+        for (i, b) in mixed.iter_mut().enumerate() {
+            if i % 2 == 0 {
+                *b = b.to_ascii_uppercase();
+            }
+        }
+        let view = Hex::new(&src);
+        assert!(view.eq_with_case(&lower, CheckCase::Lower));
+        assert!(view.eq_with_case(&lower, CheckCase::None));
+        assert!(view.eq_with_case(&upper, CheckCase::Upper));
+        assert!(view.eq_with_case(&upper, CheckCase::None));
+        assert!(view.eq_with_case(&mixed, CheckCase::None));
+        if lower.iter().any(|b| b.is_ascii_alphabetic()) {
+            assert!(!view.eq_with_case(&upper, CheckCase::Lower));
+            assert!(!view.eq_with_case(&lower, CheckCase::Upper));
+        }
+        if mixed != lower {
+            assert!(!view.eq_with_case(&mixed, CheckCase::Lower));
+        }
+        if mixed != upper {
+            assert!(!view.eq_with_case(&mixed, CheckCase::Upper));
+        }
+        // Length mismatches.
+        assert!(!view.eq_with_case(&lower[..lower.len() - 1], CheckCase::None));
+        let mut longer = lower.clone();
+        longer.push(b'0');
+        assert!(!view.eq_with_case(&longer, CheckCase::None));
+
+        // Corrupt each position and verify detection (skip dense positions under Miri).
+        let positions: Vec<usize> = if cfg!(miri) && lower.len() > 16 {
+            vec![0, 1, lower.len() / 2, lower.len() - 2, lower.len() - 1]
+        } else {
+            (0..lower.len()).collect()
+        };
+        for pos in positions {
+            let mut damaged = lower.clone();
+            damaged[pos] ^= 1;
+            for case in [CheckCase::Lower, CheckCase::Upper, CheckCase::None] {
+                assert!(!view.eq_with_case(&damaged, case));
+            }
+        }
+
+        // Prefix comparisons for odd, even, and clamped counts.
+        for digits in [1, 7, 12, lower.len() - 1, lower.len(), usize::MAX] {
+            let clamped = digits.min(lower.len());
+            let prefix = view.leading_digits(digits);
+            assert!(prefix.eq_with_case(&lower[..clamped], CheckCase::Lower));
+            assert!(prefix.eq_with_case(&upper[..clamped], CheckCase::Upper));
+            assert!(prefix.eq_with_case(&mixed[..clamped], CheckCase::None));
+            let mut damaged = lower[..clamped].to_vec();
+            damaged[clamped - 1] ^= 1;
+            assert!(!prefix.eq_with_case(&damaged, CheckCase::None));
+            assert!(!prefix.eq_with_case(&lower[..clamped - 1], CheckCase::None));
         }
     }
 }

@@ -84,7 +84,11 @@ impl Write for Buffer {
 
 #[test]
 fn documented_allocation_free_operations_remain_allocation_free() {
-    use faster_hex::{hex_check, hex_decode, hex_decode_array, hex_encode, hex_validate, Hex};
+    use core::mem::MaybeUninit;
+    use faster_hex::{
+        hex_check, hex_decode, hex_decode_array, hex_encode, hex_encode_uninit,
+        hex_encode_upper_uninit, hex_validate, CheckCase, Hex,
+    };
 
     // Also prove the observer is active; successful zero counts alone are weak evidence.
     let (allocation, count) = measure(|| std::hint::black_box(vec![0u8; 1024]));
@@ -103,6 +107,38 @@ fn documented_allocation_free_operations_remain_allocation_free() {
             .encode_to(&mut encoded[..7])
     });
     assert_eq!(prefix.unwrap(), &expected[..7]);
+    assert_eq!(count, 0);
+    let mut uninit = [MaybeUninit::uninit(); 1026];
+    let (text, count) = measure(|| hex_encode_uninit(&bytes, &mut uninit));
+    assert_eq!(&*text.unwrap(), expected);
+    assert_eq!(count, 0);
+    let (text, count) = measure(|| hex_encode_upper_uninit(&bytes, &mut uninit));
+    assert_eq!(text.unwrap().len(), expected.len());
+    assert_eq!(count, 0);
+    let (prefix, count) = measure(|| {
+        Hex::new(&bytes)
+            .leading_digits(7)
+            .encode_to_uninit(&mut uninit[..7])
+    });
+    assert_eq!(prefix.unwrap(), &expected[..7]);
+    assert_eq!(count, 0);
+    let (prefix, count) = measure(|| {
+        Hex::new(&bytes)
+            .leading_digits(7)
+            .encode_upper_to_uninit(&mut uninit[..7])
+    });
+    assert_eq!(prefix.unwrap(), &expected[..7].to_ascii_uppercase());
+    assert_eq!(count, 0);
+    let (matched, count) =
+        measure(|| Hex::new(&bytes).eq_with_case(expected.as_bytes(), CheckCase::Lower));
+    assert!(matched);
+    assert_eq!(count, 0);
+    let (matched, count) = measure(|| {
+        Hex::new(&bytes)
+            .leading_digits(7)
+            .eq_with_case(&expected.as_bytes()[..7], CheckCase::Lower)
+    });
+    assert!(matched);
     assert_eq!(count, 0);
     let mut decoded = [0; 513];
     let (data, count) = measure(|| hex_decode(expected.as_bytes(), &mut decoded));

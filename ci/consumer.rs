@@ -2,7 +2,7 @@
 //! removed implementation of an external trait, especially handwritten ones.
 #![no_std]
 
-use core::{error, fmt, hash::Hash};
+use core::{error, fmt, hash::Hash, mem::MaybeUninit};
 use faster_hex::{CheckCase, Error, Hex};
 
 fn value<T: Copy + Eq + Hash + fmt::Debug + Send + Sync + Unpin>() {}
@@ -20,20 +20,48 @@ pub fn required_traits() {
 
 pub const EMPTY: Hex<'static> = Hex::new(&[]);
 pub const SHORT: faster_hex::LeadingDigits<'static> = EMPTY.leading_digits(7);
+pub const SHORT_LEN: usize = SHORT.len();
+pub const SHORT_EMPTY: bool = SHORT.is_empty();
 
 pub fn short_into<'dst>(src: &[u8], dst: &'dst mut [u8]) -> Result<&'dst mut str, Error> {
     Hex::new(src).leading_digits(7).encode_to(dst)
 }
 
+pub fn short_into_uninit<'dst>(
+    src: &[u8],
+    dst: &'dst mut [MaybeUninit<u8>],
+) -> Result<&'dst mut str, Error> {
+    Hex::new(src).leading_digits(7).encode_to_uninit(dst)
+}
+
+pub fn short_upper_into<'dst>(src: &[u8], dst: &'dst mut [u8]) -> Result<&'dst mut str, Error> {
+    Hex::new(src).leading_digits(7).encode_upper_to(dst)
+}
+
+pub fn short_upper_into_uninit<'dst>(
+    src: &[u8],
+    dst: &'dst mut [MaybeUninit<u8>],
+) -> Result<&'dst mut str, Error> {
+    Hex::new(src).leading_digits(7).encode_upper_to_uninit(dst)
+}
+
+pub fn compare_hex(src: &[u8], hex: &[u8], case: CheckCase) -> bool {
+    Hex::new(src).eq_with_case(hex, case) && Hex::new(src).leading_digits(7).eq_with_case(hex, case)
+}
+
 // Preserve exact return types and independent source/destination lifetimes.
 // Generic rustdoc lints do not catch every change between non-unit types.
 type Encode = for<'src, 'dst> fn(&'src [u8], &'dst mut [u8]) -> Result<&'dst mut str, Error>;
+type EncodeUninit =
+    for<'src, 'dst> fn(&'src [u8], &'dst mut [MaybeUninit<u8>]) -> Result<&'dst mut str, Error>;
 type Decode = for<'src, 'dst> fn(&'src [u8], &'dst mut [u8]) -> Result<&'dst mut [u8], Error>;
 type DecodeCase =
     for<'src, 'dst> fn(&'src [u8], &'dst mut [u8], CheckCase) -> Result<&'dst mut [u8], Error>;
 
 const _: Encode = faster_hex::hex_encode;
 const _: Encode = faster_hex::hex_encode_upper;
+const _: EncodeUninit = faster_hex::hex_encode_uninit;
+const _: EncodeUninit = faster_hex::hex_encode_upper_uninit;
 const _: Decode = faster_hex::hex_decode;
 const _: DecodeCase = faster_hex::hex_decode_with_case;
 const _: fn(&[u8]) -> bool = faster_hex::hex_check;

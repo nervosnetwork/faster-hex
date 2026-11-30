@@ -1,6 +1,7 @@
+use core::mem::MaybeUninit;
 use faster_hex::{
-    hex_check, hex_check_with_case, hex_decode, hex_decode_with_case, hex_encode, hex_encode_upper,
-    CheckCase, Error,
+    hex_check, hex_check_with_case, hex_decode, hex_decode_with_case, hex_encode,
+    hex_encode_uninit, hex_encode_upper, hex_encode_upper_uninit, CheckCase, Error,
 };
 use proptest::prelude::*;
 
@@ -46,6 +47,60 @@ fn encode_returns_only_written_utf8_prefix() {
         let mut short = [0xa5; 63];
         assert_capacity(encode(&[0; 32], &mut short).unwrap_err(), 64);
         assert_eq!(short, [0xa5; 63]);
+    }
+}
+
+#[test]
+fn encode_uninit_writes_prefix_without_reading_uninit_or_touching_spare() {
+    type UninitEncoder = for<'a> fn(&[u8], &'a mut [MaybeUninit<u8>]) -> Result<&'a mut str, Error>;
+    for (encode, upper) in [
+        (hex_encode_uninit as UninitEncoder, false),
+        (hex_encode_upper_uninit as UninitEncoder, true),
+    ] {
+        let mut empty = [];
+        assert_eq!(encode(&[], &mut empty).unwrap(), "");
+        let mut uninit = [MaybeUninit::uninit(); 260];
+        assert_eq!(encode(&[], &mut uninit).unwrap(), "");
+
+        for len in [0, 1, 7, 8, 15, 16, 17, 19, 20, 21, 24, 31, 32, 33, 64, 129] {
+            let (text, expected) = {
+                let src: Vec<u8> = (0..len).map(|i| (i * 37 + 11) as u8).collect();
+                let exp = if upper {
+                    hex::encode_upper(&src)
+                } else {
+                    hex::encode(&src)
+                };
+                // Independent destination lifetime: `src` drops before `text` is read.
+                (encode(&src, &mut uninit[..len * 2 + 2]).unwrap(), exp)
+            };
+            assert_eq!(&*text, expected);
+            let mut sentinel = vec![MaybeUninit::new(0xa5); len * 2 + 3];
+            let src: Vec<u8> = (0..len).map(|i| (i * 37 + 11) as u8).collect();
+            let text = encode(&src, &mut sentinel).unwrap();
+            assert_eq!(&*text, expected);
+            let raw: Vec<u8> = sentinel
+                .iter()
+                .map(|b| {
+                    // SAFETY: Every element of `sentinel` was initialized before the call.
+                    unsafe { b.assume_init() }
+                })
+                .collect();
+            assert_eq!(&raw[..len * 2], expected.as_bytes());
+            assert_eq!(&raw[len * 2..], &[0xa5; 3]);
+
+            if len > 0 {
+                let mut short = vec![MaybeUninit::new(0xa5); len * 2 - 1];
+                assert_capacity(encode(&src, &mut short).unwrap_err(), len * 2);
+                let raw: Vec<u8> = short
+                    .iter()
+                    .map(|b| {
+                        // SAFETY: Every element of `short` remained initialized as `0xa5`.
+                        unsafe { b.assume_init() }
+                    })
+                    .collect();
+                assert!(raw.iter().all(|&b| b == 0xa5));
+            }
+        }
     }
 }
 

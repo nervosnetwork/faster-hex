@@ -1,8 +1,9 @@
 //! Compare identical formatted output using preallocated destination storage.
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
-use faster_hex::{hex_string, Hex};
+use faster_hex::{hex_string, CheckCase, Hex};
 use std::fmt::Write;
 use std::hint::black_box;
+use std::mem::MaybeUninit;
 
 mod support;
 
@@ -78,6 +79,34 @@ fn leading_digits(c: &mut Criterion) {
                 black_box(view.encode_to(black_box(dst.as_mut_slice())).unwrap());
             });
             assert_eq!(dst, &full.as_bytes()[..digits]);
+        });
+        let mut uninit = vec![MaybeUninit::uninit(); digits];
+        group.bench_function(BenchmarkId::new("buffer_uninit", digits), |b| {
+            b.iter(|| {
+                let view = Hex::new(black_box(&hash)).leading_digits(black_box(digits));
+                black_box(
+                    view.encode_to_uninit(black_box(uninit.as_mut_slice()))
+                        .unwrap(),
+                );
+            });
+            let written: Vec<u8> = uninit
+                .iter()
+                .map(|b| {
+                    // SAFETY: The loop iteration initialized all `digits` elements.
+                    unsafe { b.assume_init() }
+                })
+                .collect();
+            assert_eq!(written, &full.as_bytes()[..digits]);
+        });
+        let target = &full.as_bytes()[..digits];
+        group.bench_function(BenchmarkId::new("eq_lower", digits), |b| {
+            b.iter(|| {
+                let view = Hex::new(black_box(&hash)).leading_digits(black_box(digits));
+                black_box(view.eq_with_case(black_box(target), CheckCase::Lower));
+            });
+            assert!(Hex::new(&hash)
+                .leading_digits(digits)
+                .eq_with_case(target, CheckCase::Lower));
         });
         let mut text = String::with_capacity(digits);
         group.bench_function(BenchmarkId::new("display", digits), |b| {

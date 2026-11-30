@@ -78,11 +78,32 @@ fn selected_digits_stop_at_the_edge_of_both_slices() {
                 *byte = (i * 31 + 3) as u8;
             }
             let expected = hex::encode(&*bytes);
+            let expected_upper = hex::encode_upper(&*bytes);
             for digits in [expected.len().saturating_sub(1), expected.len()] {
                 for output_end in [false, true] {
                     let dst = output.slice_mut(digits, output_end);
                     let text = crate::Hex::new(bytes).leading_digits(digits).encode_to(dst);
                     assert_eq!(text.unwrap(), &expected[..digits]);
+                    let text_upper = crate::Hex::new(bytes)
+                        .leading_digits(digits)
+                        .encode_upper_to(dst);
+                    assert_eq!(text_upper.unwrap(), &expected_upper[..digits]);
+
+                    // Exercise direct SIMD comparison right at both guard pages.
+                    let hex_slice = output.slice(digits, output_end);
+                    for case in [CheckCase::Upper, CheckCase::None] {
+                        assert!(crate::Hex::new(bytes)
+                            .leading_digits(digits)
+                            .eq_with_case(hex_slice, case));
+                        if digits == expected.len() {
+                            assert!(crate::Hex::new(bytes).eq_with_case(hex_slice, case));
+                        }
+                    }
+                    if digits > 0 {
+                        assert!(!crate::Hex::new(bytes)
+                            .leading_digits(digits)
+                            .eq_with_case(&hex_slice[..digits - 1], CheckCase::None));
+                    }
                 }
             }
         }

@@ -1,12 +1,15 @@
 use crate::encode::{encode_prefix, encode_prefix_odd, encode_prefix_uninit};
+use crate::CheckCase;
 use core::fmt::{self, Alignment, Write as _};
 use core::mem::MaybeUninit;
 
-use super::Hex;
+use super::{eq, Hex};
 
 /// A borrowed view of the leading hexadecimal digits selected by [`Hex::leading_digits`].
-/// Supports the same formatting flags as [`Hex`]. Use [`Self::encode_to`]
-/// to write its lowercase digits into a byte slice.
+/// Supports the same formatting flags as [`Hex`]. Use [`Self::encode_to`],
+/// [`Self::encode_to_uninit`], [`Self::encode_upper_to`], or
+/// [`Self::encode_upper_to_uninit`] to write its digits into a byte slice, or
+/// [`Self::eq_with_case`] to compare directly against ASCII hex without a buffer.
 #[derive(Clone, Copy, Debug)]
 #[must_use]
 pub struct LeadingDigits<'a> {
@@ -44,6 +47,81 @@ impl<'a> Hex<'a> {
 }
 
 impl LeadingDigits<'_> {
+    /// Returns the number of hexadecimal digits selected by this view.
+    ///
+    /// This equals `count.min(bytes.len() * 2)` from [`Hex::leading_digits`],
+    /// including odd digit counts and zero.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use faster_hex::Hex;
+    ///
+    /// let hex = Hex::new(&[0xde, 0xad, 0xbe, 0xef]);
+    /// assert_eq!(hex.leading_digits(0).len(), 0);
+    /// assert_eq!(hex.leading_digits(7).len(), 7);
+    /// assert_eq!(hex.leading_digits(20).len(), 8);
+    /// ```
+    #[inline]
+    pub const fn len(&self) -> usize {
+        self.hex.bytes.len() * 2 - self.omit_low_nibble as usize
+    }
+
+    /// Returns `true` if this view selects zero hexadecimal digits.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use faster_hex::Hex;
+    ///
+    /// assert!(Hex::new(&[0xde, 0xad]).leading_digits(0).is_empty());
+    /// assert!(Hex::new(&[]).leading_digits(7).is_empty());
+    /// assert!(!Hex::new(&[0xde, 0xad]).leading_digits(1).is_empty());
+    /// ```
+    #[inline]
+    pub const fn is_empty(&self) -> bool {
+        self.hex.bytes.is_empty()
+    }
+
+    /// Returns whether `hex` matches the selected leading digits under `case`,
+    /// without allocating or writing to a temporary buffer.
+    ///
+    /// Works for empty, odd, even, and clamped digit counts. No `0x` prefix,
+    /// whitespace, or separators are accepted.
+    ///
+    /// # Security
+    ///
+    /// This comparison is **not** constant-time; do not use it on secrets.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use faster_hex::{CheckCase, Hex};
+    ///
+    /// let prefix = Hex::new(&[0xde, 0xad, 0xbe, 0xef]).leading_digits(7);
+    /// assert!(prefix.eq_with_case(b"deadbee", CheckCase::Lower));
+    /// assert!(!prefix.eq_with_case(b"DEADBEE", CheckCase::Lower));
+    /// assert!(prefix.eq_with_case(b"DEADBEE", CheckCase::Upper));
+    /// assert!(prefix.eq_with_case(b"DeAdBeE", CheckCase::None));
+    /// assert!(!prefix.eq_with_case(b"deadbeef", CheckCase::None));
+    /// ```
+    #[inline]
+    pub fn eq_with_case(&self, hex: &[u8], case: CheckCase) -> bool {
+        if self.len() != hex.len() {
+            return false;
+        }
+        if self.omit_low_nibble {
+            let (Some((&last, pairs)), Some((&last_hex, head_hex))) =
+                (self.hex.bytes.split_last(), hex.split_last())
+            else {
+                return false;
+            };
+            eq::eq_nibble(last >> 4, last_hex, case) && eq::eq_hex_bytes(pairs, head_hex, case)
+        } else {
+            eq::eq_hex_bytes(self.hex.bytes, hex, case)
+        }
+    }
+
     /// Encodes the selected lowercase digits into caller-provided storage.
     /// Returns the written prefix, borrowing only `dst`. No space is needed
     /// for the unused low nibble of an odd-length prefix.
@@ -62,10 +140,105 @@ impl LeadingDigits<'_> {
     /// ```
     #[inline]
     pub fn encode_to(self, dst: &mut [u8]) -> Result<&mut str, crate::Error> {
+        // SAFETY: `MaybeUninit<u8>` has the same layout as `u8`. `encode_to_uninit`
+        // only writes initialized ASCII bytes and never writes uninitialized values
+        // into `dst`, including on error.
+        let output = unsafe { core::slice::from_raw_parts_mut(dst.as_mut_ptr().cast(), dst.len()) };
+        self.encode_to_uninit(output)
+    }
+
+    /// Encodes the selected lowercase digits into uninitialized caller-provided storage.
+    ///
+    /// This is the [`MaybeUninit`] counterpart of [`Self::encode_to`], allowing
+    /// callers to encode into stack arrays such as `[MaybeUninit::uninit(); 64]`
+    /// without pre-zeroing them or writing `unsafe` code. Returns the initialized
+    /// prefix, borrowing only `dst`. No space is needed for the unused low nibble
+    /// of an odd-length prefix.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::Error::OutputTooSmall`] if the selected digits do not fit,
+    /// without writing to `dst`. Spare capacity is left untouched on success.
+    ///
+    /// ```
+    /// use core::mem::MaybeUninit;
+    /// use faster_hex::Hex;
+    ///
+    /// let mut dst = [MaybeUninit::uninit(); 7];
+    /// let text = Hex::new(&[0xde, 0xad, 0xbe, 0xef])
+    ///     .leading_digits(7)
+    ///     .encode_to_uninit(&mut dst)?;
+    /// assert_eq!(text, "deadbee");
+    /// # Ok::<(), faster_hex::Error>(())
+    /// ```
+    #[inline]
+    pub fn encode_to_uninit(self, dst: &mut [MaybeUninit<u8>]) -> Result<&mut str, crate::Error> {
         if self.omit_low_nibble {
-            encode_prefix_odd(self.hex.bytes, dst)
+            encode_prefix_odd::<false>(self.hex.bytes, dst)
         } else {
-            encode_prefix(self.hex.bytes, dst)
+            encode_prefix::<false>(self.hex.bytes, dst)
+        }
+    }
+
+    /// Encodes the selected uppercase digits into caller-provided storage.
+    ///
+    /// This is the uppercase counterpart of [`Self::encode_to`]. Returns the
+    /// written prefix, borrowing only `dst`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::Error::OutputTooSmall`] if the selected digits do not fit,
+    /// leaving the destination unchanged. Spare capacity is left untouched on success.
+    ///
+    /// ```
+    /// use faster_hex::Hex;
+    ///
+    /// let mut dst = [0; 7];
+    /// let text = Hex::new(&[0xde, 0xad, 0xbe, 0xef])
+    ///     .leading_digits(7)
+    ///     .encode_upper_to(&mut dst)?;
+    /// assert_eq!(text, "DEADBEE");
+    /// # Ok::<(), faster_hex::Error>(())
+    /// ```
+    #[inline]
+    pub fn encode_upper_to(self, dst: &mut [u8]) -> Result<&mut str, crate::Error> {
+        // SAFETY: `MaybeUninit<u8>` has the same layout as `u8`. `encode_upper_to_uninit`
+        // only writes initialized ASCII bytes and never writes uninitialized values
+        // into `dst`, including on error.
+        let output = unsafe { core::slice::from_raw_parts_mut(dst.as_mut_ptr().cast(), dst.len()) };
+        self.encode_upper_to_uninit(output)
+    }
+
+    /// Encodes the selected uppercase digits into uninitialized caller-provided storage.
+    ///
+    /// This is the uppercase counterpart of [`Self::encode_to_uninit`]. Returns
+    /// the initialized prefix, borrowing only `dst`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::Error::OutputTooSmall`] if the selected digits do not fit,
+    /// without writing to `dst`. Spare capacity is left untouched on success.
+    ///
+    /// ```
+    /// use core::mem::MaybeUninit;
+    /// use faster_hex::Hex;
+    ///
+    /// let mut dst = [MaybeUninit::uninit(); 7];
+    /// let text = Hex::new(&[0xde, 0xad, 0xbe, 0xef])
+    ///     .leading_digits(7)
+    ///     .encode_upper_to_uninit(&mut dst)?;
+    /// assert_eq!(text, "DEADBEE");
+    /// # Ok::<(), faster_hex::Error>(())
+    /// ```
+    #[inline]
+    pub fn encode_upper_to_uninit(
+        self,
+        dst: &mut [MaybeUninit<u8>],
+    ) -> Result<&mut str, crate::Error> {
+        if self.omit_low_nibble {
+            encode_prefix_odd::<true>(self.hex.bytes, dst)
+        } else {
+            encode_prefix::<true>(self.hex.bytes, dst)
         }
     }
 
