@@ -6,26 +6,8 @@ use core::arch::x86_64::*;
 #[cfg(target_arch = "aarch64")]
 use core::arch::aarch64::*;
 
+use crate::encode::{PREFIX_PAIRS_LOWER, PREFIX_PAIRS_UPPER, TABLE_LOWER, TABLE_UPPER};
 use crate::CheckCase;
-
-const TABLE_LOWER: &[u8; 16] = b"0123456789abcdef";
-const TABLE_UPPER: &[u8; 16] = b"0123456789ABCDEF";
-
-const fn build_pairs(alphabet: &[u8; 16]) -> [[u8; 2]; 256] {
-    let mut pairs = [[0; 2]; 256];
-    let mut byte = 0;
-    while byte < pairs.len() {
-        pairs[byte] = [alphabet[byte >> 4], alphabet[byte & 15]];
-        byte += 1;
-    }
-    pairs
-}
-
-#[repr(align(64))]
-struct AlignedPairs([[u8; 2]; 256]);
-
-const PAIRS_LOWER: &AlignedPairs = &AlignedPairs(build_pairs(TABLE_LOWER));
-const PAIRS_UPPER: &AlignedPairs = &AlignedPairs(build_pairs(TABLE_UPPER));
 
 #[inline]
 pub(crate) fn eq_nibble(nibble: u8, hex_byte: u8, case: CheckCase) -> bool {
@@ -49,33 +31,25 @@ pub(crate) fn eq_nibble(nibble: u8, hex_byte: u8, case: CheckCase) -> bool {
 pub(crate) fn eq_pairs_scalar(src: &[u8], hex: &[u8], case: CheckCase) -> bool {
     debug_assert_eq!(src.len().checked_mul(2), Some(hex.len()));
     let (chunks, _) = hex.as_chunks::<2>();
-    match case {
-        CheckCase::Lower => {
-            let mut acc = 0u16;
-            for (&byte, &pair) in src.iter().zip(chunks) {
-                let expected = u16::from_ne_bytes(PAIRS_LOWER.0[usize::from(byte)]);
-                acc |= u16::from_ne_bytes(pair) ^ expected;
-            }
-            acc == 0
-        }
-        CheckCase::Upper => {
-            let mut acc = 0u16;
-            for (&byte, &pair) in src.iter().zip(chunks) {
-                let expected = u16::from_ne_bytes(PAIRS_UPPER.0[usize::from(byte)]);
-                acc |= u16::from_ne_bytes(pair) ^ expected;
-            }
-            acc == 0
-        }
+    let table = match case {
+        CheckCase::Lower => &PREFIX_PAIRS_LOWER.0,
+        CheckCase::Upper => &PREFIX_PAIRS_UPPER.0,
         CheckCase::None => {
             let mut acc = 0u16;
             for (&byte, &pair) in src.iter().zip(chunks) {
-                let expected = u16::from_ne_bytes(PAIRS_LOWER.0[usize::from(byte)]);
+                let expected = u16::from_ne_bytes(PREFIX_PAIRS_LOWER.0[usize::from(byte)]);
                 let diff = u16::from_ne_bytes(pair) ^ expected;
                 acc |= diff & !((expected >> 1) & 0x2020);
             }
-            acc == 0
+            return acc == 0;
         }
+    };
+    let mut acc = 0u16;
+    for (&byte, &pair) in src.iter().zip(chunks) {
+        let expected = u16::from_ne_bytes(table[usize::from(byte)]);
+        acc |= u16::from_ne_bytes(pair) ^ expected;
     }
+    acc == 0
 }
 
 #[inline(never)]

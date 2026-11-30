@@ -19,8 +19,8 @@ use crate::error::Error;
 // SIMD callers establish CPU/OS support and exactly twice the source length
 // in destination space. Kernels initialize every output byte as ASCII; only
 // encode() exposes the initialized prefix as a string.
-const TABLE_LOWER: &[u8; 16] = b"0123456789abcdef";
-const TABLE_UPPER: &[u8; 16] = b"0123456789ABCDEF";
+pub(crate) const TABLE_LOWER: &[u8; 16] = b"0123456789abcdef";
+pub(crate) const TABLE_UPPER: &[u8; 16] = b"0123456789ABCDEF";
 
 #[cfg(feature = "alloc")]
 #[inline]
@@ -621,17 +621,14 @@ unsafe fn encode_neon_8(src: &[u8; 8], dst: &mut [MaybeUninit<u8>; 16], table: u
 
 // `[[u8; 2]; 256]` has natural alignment 1; aligning the promoted constant keeps
 // every 16-bit pair load naturally aligned without adding an rlib static symbol.
-#[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
 #[repr(align(64))]
-struct PrefixPairs([[u8; 2]; 256]);
+pub(crate) struct PrefixPairs(pub(crate) [[u8; 2]; 256]);
 
-// Selected-prefix encoding keeps short hash prefixes (<= 32 bytes) on direct
+// Selected-prefix encoding and direct hex comparison keep short inputs on direct
 // NEON / pair-table paths without touching 2.0's complete-slice encoders or
 // exporting 2.0's internal static tables from the rlib.
-#[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
-const PREFIX_PAIRS_LOWER: &PrefixPairs = &PrefixPairs(encode_pairs(TABLE_LOWER));
-#[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
-const PREFIX_PAIRS_UPPER: &PrefixPairs = &PrefixPairs(encode_pairs(TABLE_UPPER));
+pub(crate) const PREFIX_PAIRS_LOWER: &PrefixPairs = &PrefixPairs(encode_pairs(TABLE_LOWER));
+pub(crate) const PREFIX_PAIRS_UPPER: &PrefixPairs = &PrefixPairs(encode_pairs(TABLE_UPPER));
 
 #[inline]
 #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
