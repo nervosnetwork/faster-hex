@@ -105,6 +105,39 @@ fn encode_uninit_writes_prefix_without_reading_uninit_or_touching_spare() {
 }
 
 #[test]
+fn encode_uninit_into_vec_spare_capacity_leaves_len_unchanged() {
+    use faster_hex::Hex;
+
+    let mut vec = Vec::with_capacity(128);
+    vec.extend_from_slice(b"keep:");
+    let initial_len = vec.len();
+
+    let text = hex_encode_uninit(&[0x00, 0xab, 0xcd], vec.spare_capacity_mut()).unwrap();
+    assert_eq!(text, "00abcd");
+    assert_eq!(vec.len(), initial_len);
+    assert_eq!(&vec, b"keep:");
+
+    let upper = hex_encode_upper_uninit(&[0x00, 0xab, 0xcd], vec.spare_capacity_mut()).unwrap();
+    assert_eq!(upper, "00ABCD");
+    assert_eq!(vec.len(), initial_len);
+
+    let prefix = Hex::new(&[0xde, 0xad, 0xbe, 0xef])
+        .leading_digits(7)
+        .encode_to_uninit(vec.spare_capacity_mut())
+        .unwrap();
+    assert_eq!(prefix, "deadbee");
+    assert_eq!(vec.len(), initial_len);
+
+    let prefix_upper = Hex::new(&[0xde, 0xad, 0xbe, 0xef])
+        .leading_digits(7)
+        .encode_upper_to_uninit(vec.spare_capacity_mut())
+        .unwrap();
+    assert_eq!(prefix_upper, "DEADBEE");
+    assert_eq!(vec.len(), initial_len);
+    assert_eq!(&vec, b"keep:");
+}
+
+#[test]
 fn decode_requires_room_for_all_input_and_preserves_spare_bytes() {
     for len in 0..=4 {
         let mut dst = vec![0xa5; len];

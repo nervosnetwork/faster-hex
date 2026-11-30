@@ -10,17 +10,20 @@ import subprocess
 KERNELS = {
     "scalar": ["hex_encode_custom_case_fallback", "hex_encode_pairs",
                "hex_check_fallback_with_case", "hex_decode_fallback",
-               "hex_decode_short_scalar", "decode_scalar_uninit"],
+               "hex_decode_short_scalar", "decode_scalar_uninit",
+               "eq_pairs_scalar"],
     "sse41": ["hex_encode_sse41", "encode_sse41_16", "hex_check_sse_with_case",
               "valid_sse_mixed",
               "hex_decode_sse41_checked", "hex_decode_short_sse41", "hex_decode_sse41", "decode_sse41_block",
               "decode_sse41_nibbles", "pack_sse41",
-              "decode_short_sse41_uninit", "decode_sse41_64_uninit"],
+              "decode_short_sse41_uninit", "decode_sse41_64_uninit",
+              "eq_sse41", "eq_sse41_16_err"],
     "avx2": ["hex_encode_avx2", "encode_avx2_32", "hex_check_avx2_with_case",
              "valid_avx2_mixed",
              "hex_decode_avx2_checked", "hex_decode_avx2", "hex_decode_avx2_owned", "decode_avx2_block",
              "decode_avx2_nibbles", "pack_avx2",
-             "decode_avx2_uninit", "decode_avx2_64_uninit"],
+             "decode_avx2_uninit", "decode_avx2_64_uninit",
+             "eq_avx2", "eq_avx2_32_err"],
     "avx512": ["hex_check_avx512_with_case", "valid_avx512", "valid_avx512_mixed",
                "hex_decode_avx512_checked", "hex_decode_avx512", "hex_decode_avx512_owned",
                "decode_avx512_nibbles", "pack_avx512",
@@ -31,7 +34,8 @@ KERNELS = {
              "hex_decode_short_neon", "hex_decode_bounded_neon", "hex_decode_neon", "hex_decode_neon_owned",
              "decode_neon_block", "decode_neon_nibbles",
              "decode_short_neon_uninit", "decode_bounded_neon_uninit", "decode_large_neon_uninit",
-             "decode_neon_64_uninit"],
+             "decode_neon_64_uninit",
+             "eq_neon", "eq_neon_8_err", "eq_neon_16_err"],
 }
 
 
@@ -118,6 +122,7 @@ def main():
         report["kernels"] = kernel_counts(coverage, report["backends"])
         run("summary", [llvm / "llvm-cov", "report", binary, f"-instr-profile={profile}",
                         str(root / "src/encode.rs"), str(root / "src/decode.rs"),
+                        str(root / "src/format/eq.rs"),
                         *sorted((root / "src/decode").glob("*.rs"))])
         run("html", [llvm / "llvm-cov", "show", binary, f"-instr-profile={profile}",
                      "-format=html", f"-output-dir={out / 'html'}"])

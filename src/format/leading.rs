@@ -110,16 +110,7 @@ impl LeadingDigits<'_> {
         if self.len() != hex.len() {
             return false;
         }
-        if self.omit_low_nibble {
-            let (Some((&last, pairs)), Some((&last_hex, head_hex))) =
-                (self.hex.bytes.split_last(), hex.split_last())
-            else {
-                return false;
-            };
-            eq::eq_nibble(last >> 4, last_hex, case) && eq::eq_hex_bytes(pairs, head_hex, case)
-        } else {
-            eq::eq_hex_bytes(self.hex.bytes, hex, case)
-        }
+        eq::eq_leading_bytes(self.hex.bytes, self.omit_low_nibble, hex, case)
     }
 
     /// Encodes the selected lowercase digits into caller-provided storage.
@@ -151,9 +142,11 @@ impl LeadingDigits<'_> {
     ///
     /// This is the [`MaybeUninit`] counterpart of [`Self::encode_to`], allowing
     /// callers to encode into stack arrays such as `[MaybeUninit::uninit(); 64]`
-    /// without pre-zeroing them or writing `unsafe` code. Returns the initialized
-    /// prefix, borrowing only `dst`. No space is needed for the unused low nibble
-    /// of an odd-length prefix.
+    /// or `Vec::spare_capacity_mut()` without pre-zeroing them or writing
+    /// `unsafe` code. When writing into `Vec::spare_capacity_mut()`, the
+    /// returned `&mut str` is safe to use immediately while `Vec::len()`
+    /// remains unchanged. Returns the initialized prefix, borrowing only `dst`.
+    /// No space is needed for the unused low nibble of an odd-length prefix.
     ///
     /// # Errors
     ///
@@ -265,7 +258,7 @@ impl LeadingDigits<'_> {
     ) -> fmt::Result {
         let prefix = if f.alternate() { "0x" } else { "" };
         let sign = if f.sign_plus() { "+" } else { "" };
-        let digits = self.hex.bytes.len().saturating_mul(2) - usize::from(self.omit_low_nibble);
+        let digits = self.len();
         let len = digits
             .saturating_add(prefix.len())
             .saturating_add(sign.len());

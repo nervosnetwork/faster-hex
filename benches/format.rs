@@ -1,6 +1,6 @@
 //! Compare identical formatted output using preallocated destination storage.
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
-use faster_hex::{hex_string, CheckCase, Hex};
+use faster_hex::{hex_encode, hex_string, CheckCase, Hex};
 use std::fmt::Write;
 use std::hint::black_box;
 use std::mem::MaybeUninit;
@@ -122,5 +122,115 @@ fn leading_digits(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, formatting, leading_digits);
+fn eq_comparison(c: &mut Criterion) {
+    let mut group = c.benchmark_group("eq_with_case");
+
+    let sha1 = support::bytes(20);
+    let sha1_hex = hex::encode(&sha1);
+    let sha256 = support::bytes(32);
+    let sha256_hex = hex::encode(&sha256);
+
+    for (label, raw, expected) in [
+        ("sha1_20b", sha1.as_slice(), sha1_hex.as_bytes()),
+        ("sha256_32b", sha256.as_slice(), sha256_hex.as_bytes()),
+    ] {
+        group.throughput(Throughput::Bytes(raw.len() as u64));
+        group.bench_function(BenchmarkId::new("direct_lower", label), |b| {
+            b.iter(|| {
+                black_box(
+                    Hex::new(black_box(raw)).eq_with_case(black_box(expected), CheckCase::Lower),
+                )
+            });
+            assert!(Hex::new(raw).eq_with_case(expected, CheckCase::Lower));
+        });
+        group.bench_function(BenchmarkId::new("encode_and_eq_lower", label), |b| {
+            b.iter(|| {
+                let raw = black_box(raw);
+                let expected = black_box(expected);
+                if raw.len() * 2 != expected.len() {
+                    return black_box(false);
+                }
+                let mut buf = [0u8; 64];
+                let encoded = hex_encode(raw, &mut buf[..raw.len() * 2]).unwrap();
+                black_box(encoded.as_bytes() == expected)
+            });
+        });
+    }
+
+    let prefix_digits = 7;
+    let prefix7 = &sha1_hex.as_bytes()[..prefix_digits];
+    let prefix6 = &sha1_hex.as_bytes()[..prefix_digits - 1];
+    group.throughput(Throughput::Bytes(4));
+    group.bench_function(BenchmarkId::new("direct_lower", "prefix_7d_match"), |b| {
+        b.iter(|| {
+            black_box(
+                Hex::new(black_box(sha1.as_slice()))
+                    .leading_digits(black_box(prefix_digits))
+                    .eq_with_case(black_box(prefix7), CheckCase::Lower),
+            )
+        });
+        assert!(Hex::new(&sha1)
+            .leading_digits(prefix_digits)
+            .eq_with_case(prefix7, CheckCase::Lower));
+    });
+    group.bench_function(
+        BenchmarkId::new("encode_and_eq_lower", "prefix_7d_match"),
+        |b| {
+            b.iter(|| {
+                let raw = black_box(sha1.as_slice());
+                let digits = black_box(prefix_digits);
+                let expected = black_box(prefix7);
+                let len = digits.min(raw.len() * 2);
+                if expected.len() != len {
+                    return black_box(false);
+                }
+                let mut buf = [0u8; 64];
+                let encoded = Hex::new(raw)
+                    .leading_digits(len)
+                    .encode_to(&mut buf)
+                    .unwrap();
+                black_box(encoded.as_bytes() == expected)
+            });
+        },
+    );
+    group.bench_function(
+        BenchmarkId::new("direct_lower", "prefix_7d_len_mismatch"),
+        |b| {
+            b.iter(|| {
+                black_box(
+                    Hex::new(black_box(sha1.as_slice()))
+                        .leading_digits(black_box(prefix_digits))
+                        .eq_with_case(black_box(prefix6), CheckCase::Lower),
+                )
+            });
+            assert!(!Hex::new(&sha1)
+                .leading_digits(prefix_digits)
+                .eq_with_case(prefix6, CheckCase::Lower));
+        },
+    );
+    group.bench_function(
+        BenchmarkId::new("encode_and_eq_lower", "prefix_7d_len_mismatch"),
+        |b| {
+            b.iter(|| {
+                let raw = black_box(sha1.as_slice());
+                let digits = black_box(prefix_digits);
+                let expected = black_box(prefix6);
+                let len = digits.min(raw.len() * 2);
+                if expected.len() != len {
+                    return black_box(false);
+                }
+                let mut buf = [0u8; 64];
+                let encoded = Hex::new(raw)
+                    .leading_digits(len)
+                    .encode_to(&mut buf)
+                    .unwrap();
+                black_box(encoded.as_bytes() == expected)
+            });
+        },
+    );
+
+    group.finish();
+}
+
+criterion_group!(benches, formatting, leading_digits, eq_comparison);
 criterion_main!(benches);

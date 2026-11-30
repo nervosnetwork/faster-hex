@@ -283,16 +283,39 @@ fn eq_with_case_matches_exact_bytes_and_rejects_every_non_matching_byte() {
 
 #[test]
 fn eq_with_case_covers_lengths_mixed_case_and_single_byte_corruptions() {
+    const EMPTY_VIEW: faster_hex::LeadingDigits<'static> = Hex::new(&[]).leading_digits(7);
+    const ODD_VIEW: faster_hex::LeadingDigits<'static> =
+        Hex::new(&[0xde, 0xad, 0xbe, 0xef]).leading_digits(7);
+    const CLAMPED_VIEW: faster_hex::LeadingDigits<'static> =
+        Hex::new(&[0xde, 0xad]).leading_digits(99);
+    assert_eq!(EMPTY_VIEW.len(), 0);
+    assert!(EMPTY_VIEW.is_empty());
+    assert_eq!(ODD_VIEW.len(), 7);
+    assert!(!ODD_VIEW.is_empty());
+    assert_eq!(CLAMPED_VIEW.len(), 4);
+    assert!(!CLAMPED_VIEW.is_empty());
+
     assert!(Hex::new(&[]).eq_with_case(b"", CheckCase::Lower));
     assert!(Hex::new(&[]).eq_with_case(b"", CheckCase::Upper));
     assert!(Hex::new(&[]).eq_with_case(b"", CheckCase::None));
     assert!(!Hex::new(&[]).eq_with_case(b"0", CheckCase::None));
+    assert!(EMPTY_VIEW.eq_with_case(b"", CheckCase::Lower));
+    assert!(EMPTY_VIEW.eq_with_case(b"", CheckCase::Upper));
+    assert!(EMPTY_VIEW.eq_with_case(b"", CheckCase::None));
+    assert!(!EMPTY_VIEW.eq_with_case(b"0", CheckCase::None));
     assert!(Hex::new(&[0xab])
         .leading_digits(0)
         .eq_with_case(b"", CheckCase::Lower));
     assert!(!Hex::new(&[0xab])
         .leading_digits(0)
         .eq_with_case(b"a", CheckCase::None));
+    // Odd prefix ignores the omitted low nibble of the last selected byte.
+    assert!(Hex::new(&[0xde, 0xa0])
+        .leading_digits(3)
+        .eq_with_case(b"dea", CheckCase::Lower));
+    assert!(Hex::new(&[0xde, 0xaf])
+        .leading_digits(3)
+        .eq_with_case(b"dea", CheckCase::Lower));
 
     for len in [
         1, 2, 4, 7, 8, 12, 15, 16, 17, 19, 20, 21, 24, 31, 32, 33, 48, 64, 65, 129,
@@ -349,10 +372,20 @@ fn eq_with_case_covers_lengths_mixed_case_and_single_byte_corruptions() {
             assert!(prefix.eq_with_case(&lower[..clamped], CheckCase::Lower));
             assert!(prefix.eq_with_case(&upper[..clamped], CheckCase::Upper));
             assert!(prefix.eq_with_case(&mixed[..clamped], CheckCase::None));
+            if lower[..clamped].iter().any(|b| b.is_ascii_alphabetic()) {
+                assert!(!prefix.eq_with_case(&upper[..clamped], CheckCase::Lower));
+                assert!(!prefix.eq_with_case(&lower[..clamped], CheckCase::Upper));
+            }
             let mut damaged = lower[..clamped].to_vec();
+            damaged[0] ^= 1;
+            assert!(!prefix.eq_with_case(&damaged, CheckCase::None));
+            damaged[0] ^= 1;
             damaged[clamped - 1] ^= 1;
             assert!(!prefix.eq_with_case(&damaged, CheckCase::None));
             assert!(!prefix.eq_with_case(&lower[..clamped - 1], CheckCase::None));
+            let mut too_long = lower[..clamped].to_vec();
+            too_long.push(b'0');
+            assert!(!prefix.eq_with_case(&too_long, CheckCase::None));
         }
     }
 }

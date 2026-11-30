@@ -108,6 +108,13 @@ fn documented_allocation_free_operations_remain_allocation_free() {
     });
     assert_eq!(prefix.unwrap(), &expected[..7]);
     assert_eq!(count, 0);
+    let (prefix, count) = measure(|| {
+        Hex::new(&bytes)
+            .leading_digits(7)
+            .encode_upper_to(&mut encoded[..7])
+    });
+    assert_eq!(prefix.unwrap(), &expected[..7].to_ascii_uppercase());
+    assert_eq!(count, 0);
     let mut uninit = [MaybeUninit::uninit(); 1026];
     let (text, count) = measure(|| hex_encode_uninit(&bytes, &mut uninit));
     assert_eq!(&*text.unwrap(), expected);

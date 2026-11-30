@@ -241,6 +241,6 @@ impl fmt::UpperHex for Hex<'_> {
     }
 }
 
-mod eq;
+pub(crate) mod eq;
 mod leading;
 pub use leading::LeadingDigits;

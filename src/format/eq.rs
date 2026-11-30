@@ -78,6 +78,29 @@ pub(crate) fn eq_pairs_scalar(src: &[u8], hex: &[u8], case: CheckCase) -> bool {
     }
 }
 
+#[inline(never)]
+pub(crate) fn eq_leading_bytes(
+    src: &[u8],
+    omit_low_nibble: bool,
+    hex: &[u8],
+    case: CheckCase,
+) -> bool {
+    let (pairs, head_hex) = if omit_low_nibble {
+        let (Some((&last, pairs)), Some((&last_hex, head_hex))) =
+            (src.split_last(), hex.split_last())
+        else {
+            return false;
+        };
+        if !eq_nibble(last >> 4, last_hex, case) {
+            return false;
+        }
+        (pairs, head_hex)
+    } else {
+        (src, hex)
+    };
+    eq_hex_bytes(pairs, head_hex, case)
+}
+
 #[inline]
 pub(crate) fn eq_hex_bytes(src: &[u8], hex: &[u8], case: CheckCase) -> bool {
     debug_assert_eq!(src.len().checked_mul(2), Some(hex.len()));
@@ -169,7 +192,7 @@ unsafe fn eq_neon_8_err(
 #[cfg(target_arch = "aarch64")]
 #[inline]
 #[target_feature(enable = "neon")]
-unsafe fn eq_neon(src: &[u8], hex: &[u8], case: CheckCase) -> bool {
+pub(crate) unsafe fn eq_neon(src: &[u8], hex: &[u8], case: CheckCase) -> bool {
     debug_assert!(src.len() >= 8 && hex.len() == src.len() * 2);
     let ignore_case = case == CheckCase::None;
     let table_bytes = if case == CheckCase::Upper {
@@ -309,7 +332,7 @@ unsafe fn eq_sse41_16_err(
 // and `hex.len() == src.len() * 2`.
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[target_feature(enable = "sse4.1")]
-unsafe fn eq_sse41(src: &[u8], hex: &[u8], case: CheckCase) -> bool {
+pub(crate) unsafe fn eq_sse41(src: &[u8], hex: &[u8], case: CheckCase) -> bool {
     debug_assert!(src.len() >= 16 && hex.len() == src.len() * 2);
     let ignore_case = case == CheckCase::None;
     let table_bytes = if case == CheckCase::Upper {
@@ -392,7 +415,7 @@ unsafe fn eq_avx2_32_err(
 // SAFETY: Callers must ensure AVX2 is enabled, `src.len() >= 32`, and `hex.len() == src.len() * 2`.
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[target_feature(enable = "avx2")]
-unsafe fn eq_avx2(src: &[u8], hex: &[u8], case: CheckCase) -> bool {
+pub(crate) unsafe fn eq_avx2(src: &[u8], hex: &[u8], case: CheckCase) -> bool {
     debug_assert!(src.len() >= 32 && hex.len() == src.len() * 2);
     let ignore_case = case == CheckCase::None;
     let table_bytes = if case == CheckCase::Upper {

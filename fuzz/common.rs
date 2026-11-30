@@ -1,7 +1,8 @@
 use faster_hex::{
-    hex_check_with_case, hex_decode_with_case, hex_encode, hex_encode_upper, hex_validate,
-    CheckCase, Error, Hex,
+    hex_check_with_case, hex_decode_with_case, hex_encode, hex_encode_uninit, hex_encode_upper,
+    hex_encode_upper_uninit, hex_validate, CheckCase, Error, Hex,
 };
+use std::mem::MaybeUninit;
 
 #[path = "core.rs"]
 mod core;
@@ -100,24 +101,44 @@ pub fn exercise(data: &[u8]) {
             .chain(&encoded[target_offset + hex_len..])
             .all(|b| *b == 0xff));
         let encoded = &mut encoded[target_offset..target_offset + hex_len];
-        if !upper {
-            let digits = usize::from(control(2)).min(hex_len);
-            let mut prefix = vec![0xff; target_offset + digits + 16];
-            let written = Hex::new(input)
-                .leading_digits(digits)
-                .encode_to(&mut prefix[target_offset..])
-                .unwrap();
-            assert_eq!(written.as_bytes(), &encoded[..digits]);
-            assert!(prefix[..target_offset]
-                .iter()
-                .chain(&prefix[target_offset + digits..])
-                .all(|&b| b == 0xff));
-        }
+        let mut uninit = vec![MaybeUninit::uninit(); hex_len + 8];
+        let written_uninit = if upper {
+            hex_encode_upper_uninit(input, &mut uninit).unwrap()
+        } else {
+            hex_encode_uninit(input, &mut uninit).unwrap()
+        };
+        assert_eq!(written_uninit.as_bytes(), encoded);
         let case = if upper {
             CheckCase::Upper
         } else {
             CheckCase::Lower
         };
+        assert!(Hex::new(input).eq_with_case(encoded, case));
+        assert!(Hex::new(input).eq_with_case(encoded, CheckCase::None));
+        let digits = usize::from(control(2)).min(hex_len);
+        let view = Hex::new(input).leading_digits(digits);
+        assert_eq!(view.len(), digits);
+        assert_eq!(view.is_empty(), digits == 0);
+        assert!(view.eq_with_case(&encoded[..digits], case));
+        assert!(view.eq_with_case(&encoded[..digits], CheckCase::None));
+        let mut prefix = vec![0xff; target_offset + digits + 16];
+        let written = if upper {
+            view.encode_upper_to(&mut prefix[target_offset..]).unwrap()
+        } else {
+            view.encode_to(&mut prefix[target_offset..]).unwrap()
+        };
+        assert_eq!(written.as_bytes(), &encoded[..digits]);
+        assert!(prefix[..target_offset]
+            .iter()
+            .chain(&prefix[target_offset + digits..])
+            .all(|&b| b == 0xff));
+        let mut prefix_uninit = vec![MaybeUninit::uninit(); digits + 8];
+        let written_prefix_uninit = if upper {
+            view.encode_upper_to_uninit(&mut prefix_uninit).unwrap()
+        } else {
+            view.encode_to_uninit(&mut prefix_uninit).unwrap()
+        };
+        assert_eq!(written_prefix_uninit.as_bytes(), &encoded[..digits]);
         let mut decoded = vec![0xa5; source_offset + input.len() + 32];
         hex_decode_with_case(encoded, &mut decoded[source_offset..], case).unwrap();
         assert_eq!(&decoded[source_offset..source_offset + input.len()], input);

@@ -229,12 +229,15 @@ pub fn hex_encode_upper<'a>(src: &[u8], dst: &'a mut [u8]) -> Result<&'a mut str
 /// Encodes all of `src` as lowercase hex into uninitialized storage without allocation.
 ///
 /// This is the [`MaybeUninit`] counterpart of [`hex_encode`], allowing callers
-/// to use stack buffers such as `[MaybeUninit::uninit(); 64]` without
-/// pre-zeroing them or writing `unsafe` code. Every input byte produces two
-/// ASCII digits. `dst` must have room for at least `src.len() * 2` bytes; spare
-/// capacity beyond the written prefix is left untouched. The returned mutable
-/// string covers only the initialized prefix and borrows only `dst`, so `src`
-/// can be dropped or reused while the result is still in use.
+/// to use stack buffers such as `[MaybeUninit::uninit(); 64]` or
+/// `Vec::spare_capacity_mut()` without pre-zeroing them or writing `unsafe`
+/// code. When writing into `Vec::spare_capacity_mut()`, the returned `&mut str`
+/// is safe to use immediately while `Vec::len()` remains unchanged. Every input
+/// byte produces two ASCII digits. `dst` must have room for at least
+/// `src.len() * 2` bytes; spare capacity beyond the written prefix is left
+/// untouched. The returned mutable string covers only the initialized prefix
+/// and borrows only `dst`, so `src` can be dropped or reused while the result
+/// is still in use.
 ///
 /// No prefix or separators are written. Empty input returns an empty string and
 /// leaves `dst` untouched. For uppercase digits, use [`hex_encode_upper_uninit`].

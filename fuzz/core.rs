@@ -9,8 +9,8 @@ use faster_hex::{
 };
 
 const BOUNDARIES: &[usize] = &[
-    0, 1, 4, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 95, 96, 97, 127, 128, 129, 255, 256, 257,
-    1023, 1024, 1025, 4096,
+    0, 1, 4, 7, 8, 9, 15, 16, 17, 20, 31, 32, 33, 63, 64, 65, 95, 96, 97, 127, 128, 129, 255, 256,
+    257, 1023, 1024, 1025, 4096,
 ];
 const CANARY: u8 = 0xa5;
 
@@ -87,6 +87,8 @@ pub fn exercise(data: &[u8]) {
                     intact(&output, target_offset, len * 2);
                 }
                 assert!(backend.check(text, case));
+                assert!(backend.eq_hex(raw, text, case));
+                assert!(backend.eq_hex(raw, text, CheckCase::None));
                 if case == CheckCase::None {
                     assert!(backend.check_mixed(text));
                 }
@@ -146,6 +148,7 @@ pub fn exercise(data: &[u8]) {
                     text[position] = if valid { b'?' } else { candidate };
                     output.fill(CANARY);
                     assert!(!backend.check(text, case));
+                    assert!(!backend.eq_hex(raw, text, case));
                     if case == CheckCase::None {
                         assert!(!backend.check_mixed(text));
                     }
