@@ -95,8 +95,8 @@
 //!
 //! This crate optimizes for throughput and is **not** constant-time: scalar and
 //! short-input paths index lookup tables by input bytes, and decoders, validators,
-//! and [`Hex::eq_with_case`] / [`LeadingDigits::eq_with_case`] comparisons return
-//! early on the first mismatching block. [`Error::InvalidChar`] also includes
+//! and [`Hex::eq_with_case`] / [`LeadingDigits::eq_with_case`] comparisons may
+//! return early on mismatching blocks. [`Error::InvalidChar`] also includes
 //! the offending input byte in diagnostics; avoid logging raw codec errors for
 //! secret inputs. Formatting, Serde and owned/append decoding buffers are not
 //! zeroized. When decoding untrusted input, enforce raw input size limits at

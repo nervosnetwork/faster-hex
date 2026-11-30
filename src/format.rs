@@ -92,8 +92,9 @@ impl<'a> Hex<'a> {
     /// # Security
     ///
     /// This comparison optimizes for throughput and is **not** constant-time:
-    /// it returns early on length mismatch and on the first mismatching block.
-    /// Do not use it to compare secrets, MACs, or authentication tags.
+    /// it may return early on length mismatch or mismatching blocks and uses
+    /// lookup tables on scalar/short paths. Do not use it to compare secrets,
+    /// MACs, or authentication tags.
     ///
     /// # Examples
     ///
