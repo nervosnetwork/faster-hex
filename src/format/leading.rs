@@ -133,11 +133,7 @@ impl LeadingDigits<'_> {
     /// ```
     #[inline]
     pub fn encode_to(self, dst: &mut [u8]) -> Result<&mut str, crate::Error> {
-        // SAFETY: `MaybeUninit<u8>` has the same layout as `u8`. `encode_to_uninit`
-        // only writes initialized ASCII bytes and never writes uninitialized values
-        // into `dst`, including on error.
-        let output = unsafe { core::slice::from_raw_parts_mut(dst.as_mut_ptr().cast(), dst.len()) };
-        self.encode_to_uninit(output)
+        self.encode_init::<false>(dst)
     }
 
     /// Encodes the selected lowercase digits into uninitialized caller-provided storage.
@@ -168,11 +164,7 @@ impl LeadingDigits<'_> {
     /// ```
     #[inline]
     pub fn encode_to_uninit(self, dst: &mut [MaybeUninit<u8>]) -> Result<&mut str, crate::Error> {
-        if self.omit_low_nibble {
-            encode_prefix_odd::<false>(self.hex.bytes, dst)
-        } else {
-            encode_prefix::<false>(self.hex.bytes, dst)
-        }
+        self.encode_uninit::<false>(dst)
     }
 
     /// Encodes the selected uppercase digits into caller-provided storage.
@@ -197,11 +189,7 @@ impl LeadingDigits<'_> {
     /// ```
     #[inline]
     pub fn encode_upper_to(self, dst: &mut [u8]) -> Result<&mut str, crate::Error> {
-        // SAFETY: `MaybeUninit<u8>` has the same layout as `u8`. `encode_upper_to_uninit`
-        // only writes initialized ASCII bytes and never writes uninitialized values
-        // into `dst`, including on error.
-        let output = unsafe { core::slice::from_raw_parts_mut(dst.as_mut_ptr().cast(), dst.len()) };
-        self.encode_upper_to_uninit(output)
+        self.encode_init::<true>(dst)
     }
 
     /// Encodes the selected uppercase digits into uninitialized caller-provided storage.
@@ -230,10 +218,27 @@ impl LeadingDigits<'_> {
         self,
         dst: &mut [MaybeUninit<u8>],
     ) -> Result<&mut str, crate::Error> {
+        self.encode_uninit::<true>(dst)
+    }
+
+    #[inline]
+    fn encode_init<const UPPER: bool>(self, dst: &mut [u8]) -> Result<&mut str, crate::Error> {
+        // SAFETY: `MaybeUninit<u8>` has the same layout as `u8`. `encode_uninit`
+        // only writes initialized ASCII bytes and never writes uninitialized values
+        // into `dst`, including on error.
+        let output = unsafe { core::slice::from_raw_parts_mut(dst.as_mut_ptr().cast(), dst.len()) };
+        self.encode_uninit::<UPPER>(output)
+    }
+
+    #[inline]
+    fn encode_uninit<const UPPER: bool>(
+        self,
+        dst: &mut [MaybeUninit<u8>],
+    ) -> Result<&mut str, crate::Error> {
         if self.omit_low_nibble {
-            encode_prefix_odd::<true>(self.hex.bytes, dst)
+            encode_prefix_odd::<UPPER>(self.hex.bytes, dst)
         } else {
-            encode_prefix::<true>(self.hex.bytes, dst)
+            encode_prefix::<UPPER>(self.hex.bytes, dst)
         }
     }
 
@@ -361,24 +366,34 @@ impl LeadingDigits<'_> {
         }
         if bytes.len() <= 128 {
             let mut buffer = [MaybeUninit::uninit(); 256];
-            let pair_digits = bytes.len() * 2;
-            // SAFETY: `bytes.len() <= 128`, so `pair_digits == bytes.len() * 2 <= 256`
-            // and `buffer[..pair_digits].len() == bytes.len() * 2`.
-            unsafe {
-                encode_prefix_uninit::<UPPER>(bytes, &mut buffer[..pair_digits]);
-            }
-            let visible = pair_digits - usize::from(self.omit_low_nibble);
-            // SAFETY: `encode_prefix_uninit` initialized `..pair_digits` with ASCII hex
-            // digits, and `visible <= pair_digits`.
-            let text = unsafe {
-                core::str::from_utf8_unchecked(core::slice::from_raw_parts(
-                    buffer.as_ptr().cast(),
-                    visible,
-                ))
-            };
-            return dst.write_str(text);
+            return dst.write_str(encode_chunk::<UPPER>(
+                bytes,
+                self.omit_low_nibble,
+                &mut buffer,
+            ));
         }
         write_long::<UPPER, _>(bytes, self.omit_low_nibble, dst)
+    }
+}
+
+#[inline]
+fn encode_chunk<'a, const UPPER: bool>(
+    chunk: &[u8],
+    trim_low_nibble: bool,
+    buffer: &'a mut [MaybeUninit<u8>],
+) -> &'a str {
+    let pair_digits = chunk.len() * 2;
+    let dst = &mut buffer[..pair_digits];
+    // SAFETY: `dst.len() == pair_digits == chunk.len() * 2`, satisfying
+    // `encode_prefix_uninit`'s 1:2 contract.
+    unsafe {
+        encode_prefix_uninit::<UPPER>(chunk, dst);
+    }
+    let visible = pair_digits - usize::from(trim_low_nibble);
+    // SAFETY: `encode_prefix_uninit` initialized `dst` with ASCII hex digits,
+    // and `visible <= pair_digits`.
+    unsafe {
+        core::str::from_utf8_unchecked(core::slice::from_raw_parts(dst.as_ptr().cast(), visible))
     }
 }
 
@@ -392,23 +407,8 @@ fn write_long<const UPPER: bool, W: fmt::Write + ?Sized>(
     while !remaining.is_empty() {
         let (chunk, tail) = remaining.split_at(remaining.len().min(buffer.len() / 2));
         remaining = tail;
-        let pair_digits = chunk.len() * 2;
-        // SAFETY: `chunk.len() <= buffer.len() / 2`, so `pair_digits == chunk.len() * 2`
-        // fits in `buffer` and matches `encode_prefix_uninit`'s 1:2 contract.
-        unsafe {
-            encode_prefix_uninit::<UPPER>(chunk, &mut buffer[..pair_digits]);
-        }
         let trim = omit_low_nibble && remaining.is_empty();
-        let visible = pair_digits - usize::from(trim);
-        // SAFETY: `encode_prefix_uninit` initialized `..pair_digits` with ASCII hex
-        // digits, and `visible <= pair_digits`.
-        let text = unsafe {
-            core::str::from_utf8_unchecked(core::slice::from_raw_parts(
-                buffer.as_ptr().cast(),
-                visible,
-            ))
-        };
-        dst.write_str(text)?;
+        dst.write_str(encode_chunk::<UPPER>(chunk, trim, &mut buffer))?;
     }
     Ok(())
 }
