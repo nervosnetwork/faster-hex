@@ -72,6 +72,29 @@ fn formatting(c: &mut Criterion) {
             assert_eq!(output, padded);
         });
     }
+    // Exercise the 128 -> 129 byte short-to-streaming threshold explicitly.
+    for len in [128, 129, 130] {
+        let input = support::bytes(len);
+        let expected = hex::encode(&input);
+        let mut output = String::with_capacity(len * 2 + 32);
+        group.throughput(Throughput::Bytes(len as u64));
+        group.bench_function(BenchmarkId::new("borrowed", len), |b| {
+            b.iter(|| {
+                output.clear();
+                write!(output, "{}", Hex::new(black_box(&input))).unwrap();
+                black_box(output.as_bytes());
+            });
+            assert_eq!(output, expected);
+        });
+        group.bench_function(BenchmarkId::new("write_to", len), |b| {
+            b.iter(|| {
+                output.clear();
+                Hex::new(black_box(&input)).write_to(&mut output).unwrap();
+                black_box(output.as_bytes());
+            });
+            assert_eq!(output, expected);
+        });
+    }
     group.finish();
 }
 

@@ -354,10 +354,7 @@ impl LeadingDigits<'_> {
     }
 
     #[inline]
-    fn write_digits<const UPPER: bool, W: fmt::Write + ?Sized>(
-        &self,
-        mut dst: &mut W,
-    ) -> fmt::Result {
+    fn write_digits<const UPPER: bool, W: fmt::Write + ?Sized>(&self, dst: &mut W) -> fmt::Result {
         let bytes = self.hex.bytes;
         if bytes.is_empty() {
             return Ok(());
@@ -381,36 +378,39 @@ impl LeadingDigits<'_> {
             };
             return dst.write_str(text);
         }
-        self.write_long::<UPPER>(&mut dst)
+        write_long::<UPPER, _>(bytes, self.omit_low_nibble, dst)
     }
+}
 
-    #[inline(never)]
-    fn write_long<const UPPER: bool>(&self, dst: &mut dyn fmt::Write) -> fmt::Result {
-        let mut buffer = [MaybeUninit::uninit(); 1024];
-        let mut remaining = self.hex.bytes;
-        while !remaining.is_empty() {
-            let (chunk, tail) = remaining.split_at(remaining.len().min(buffer.len() / 2));
-            remaining = tail;
-            let pair_digits = chunk.len() * 2;
-            // SAFETY: `chunk.len() <= buffer.len() / 2`, so `pair_digits == chunk.len() * 2`
-            // fits in `buffer` and matches `encode_prefix_uninit`'s 1:2 contract.
-            unsafe {
-                encode_prefix_uninit::<UPPER>(chunk, &mut buffer[..pair_digits]);
-            }
-            let trim = self.omit_low_nibble && remaining.is_empty();
-            let visible = pair_digits - usize::from(trim);
-            // SAFETY: `encode_prefix_uninit` initialized `..pair_digits` with ASCII hex
-            // digits, and `visible <= pair_digits`.
-            let text = unsafe {
-                core::str::from_utf8_unchecked(core::slice::from_raw_parts(
-                    buffer.as_ptr().cast(),
-                    visible,
-                ))
-            };
-            dst.write_str(text)?;
+#[inline(never)]
+fn write_long<const UPPER: bool, W: fmt::Write + ?Sized>(
+    mut remaining: &[u8],
+    omit_low_nibble: bool,
+    dst: &mut W,
+) -> fmt::Result {
+    let mut buffer = [MaybeUninit::uninit(); 1024];
+    while !remaining.is_empty() {
+        let (chunk, tail) = remaining.split_at(remaining.len().min(buffer.len() / 2));
+        remaining = tail;
+        let pair_digits = chunk.len() * 2;
+        // SAFETY: `chunk.len() <= buffer.len() / 2`, so `pair_digits == chunk.len() * 2`
+        // fits in `buffer` and matches `encode_prefix_uninit`'s 1:2 contract.
+        unsafe {
+            encode_prefix_uninit::<UPPER>(chunk, &mut buffer[..pair_digits]);
         }
-        Ok(())
+        let trim = omit_low_nibble && remaining.is_empty();
+        let visible = pair_digits - usize::from(trim);
+        // SAFETY: `encode_prefix_uninit` initialized `..pair_digits` with ASCII hex
+        // digits, and `visible <= pair_digits`.
+        let text = unsafe {
+            core::str::from_utf8_unchecked(core::slice::from_raw_parts(
+                buffer.as_ptr().cast(),
+                visible,
+            ))
+        };
+        dst.write_str(text)?;
     }
+    Ok(())
 }
 
 impl fmt::Display for LeadingDigits<'_> {

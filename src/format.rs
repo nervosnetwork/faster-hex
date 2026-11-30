@@ -258,7 +258,7 @@ impl<'a> Hex<'a> {
     }
 
     #[inline]
-    fn write_hex<W: fmt::Write + ?Sized>(&self, mut dst: &mut W, upper: bool) -> fmt::Result {
+    fn write_hex<W: fmt::Write + ?Sized>(&self, dst: &mut W, upper: bool) -> fmt::Result {
         if self.bytes.is_empty() {
             return Ok(());
         }
@@ -269,23 +269,23 @@ impl<'a> Hex<'a> {
                 .expect("short input fits the fixed encoding buffer");
             return dst.write_str(text);
         }
-        self.write_long(&mut dst, upper)
+        write_long(self.bytes, dst, upper)
     }
+}
 
-    // Keep the larger scratch space and streaming loop out of short hash calls.
-    #[inline(never)]
-    fn write_long(&self, dst: &mut dyn fmt::Write, upper: bool) -> fmt::Result {
-        let mut buffer = [MaybeUninit::uninit(); 1024];
-        for chunk in self.bytes.chunks(buffer.len() / 2) {
-            // Each chunk is at most half this fixed, nonempty buffer. Its
-            // encoded length cannot overflow or exceed capacity. Keep the
-            // checked encoder's initialization boundary intact.
-            let text = encode(chunk, &mut buffer, upper)
-                .expect("each chunk fits the fixed encoding buffer");
-            dst.write_str(text)?;
-        }
-        Ok(())
+// Keep the larger scratch space and streaming loop out of short hash calls.
+#[inline(never)]
+fn write_long<W: fmt::Write + ?Sized>(bytes: &[u8], dst: &mut W, upper: bool) -> fmt::Result {
+    let mut buffer = [MaybeUninit::uninit(); 1024];
+    for chunk in bytes.chunks(buffer.len() / 2) {
+        // Each chunk is at most half this fixed, nonempty buffer. Its
+        // encoded length cannot overflow or exceed capacity. Keep the
+        // checked encoder's initialization boundary intact.
+        let text =
+            encode(chunk, &mut buffer, upper).expect("each chunk fits the fixed encoding buffer");
+        dst.write_str(text)?;
     }
+    Ok(())
 }
 
 fn write_fill(f: &mut fmt::Formatter<'_>, fill: char, mut count: usize) -> fmt::Result {
