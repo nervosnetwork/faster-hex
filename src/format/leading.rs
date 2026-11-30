@@ -397,13 +397,13 @@ fn write_long<const UPPER: bool, S: StrSink + ?Sized>(
     while !remaining.is_empty() {
         let (chunk, tail) = remaining.split_at(remaining.len().min(buffer.len() / 2));
         remaining = tail;
+        let trim = omit_low_nibble && remaining.is_empty();
         let pair_digits = chunk.len() * 2;
         // SAFETY: `chunk.len() <= buffer.len() / 2`, so `pair_digits == chunk.len() * 2`
         // fits in `buffer` and matches `encode_prefix_uninit`'s 1:2 contract.
         unsafe {
             encode_prefix_uninit::<UPPER>(chunk, &mut buffer[..pair_digits]);
         }
-        let trim = omit_low_nibble && remaining.is_empty();
         let visible = pair_digits.saturating_sub(usize::from(trim));
         // SAFETY: `encode_prefix_uninit` initialized `..pair_digits` with ASCII hex
         // digits, and `visible <= pair_digits`.

@@ -273,8 +273,8 @@ impl<'a> Hex<'a> {
     }
 }
 
-// Route `Formatter` straight to its inherent `write_str` so `Display`/`LowerHex`/`UpperHex`
-// avoid the non-inlined `<Formatter as fmt::Write>::write_str` forwarding thunk in libcore.
+// Select `Formatter::write_str` directly for formatting traits and
+// `fmt::Write::write_str` for arbitrary writers.
 trait StrSink {
     fn write_hex_str(&mut self, text: &str) -> fmt::Result;
 }
