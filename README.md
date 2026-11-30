@@ -10,7 +10,7 @@ portable scalar fallback, and `no_std` support. Requires Rust 1.95 or later.
 
 ```toml
 [dependencies]
-faster-hex = "2.1"
+faster-hex = "2.2"
 ```
 
 ```rust
@@ -39,10 +39,16 @@ Use the repository's abbreviation length for a Git object ID, or choose a width
 for a log. Zero selects an empty prefix. A count beyond the end selects the
 whole input.
 
-`view.encode_to(dst)` writes one lowercase ASCII byte per selected digit. For
-`deadbeef1234`, seven digits use four input bytes and write `deadbee`. All
-twelve digits use six input bytes. Use `write!(out, "{view:#X}")`
-for formatted output or `hex_encode` for a complete value in a byte buffer.
+`view.encode_to(dst)` writes one lowercase ASCII byte per selected digit, and
+`view.encode_to_uninit(dst)` (along with `hex_encode_uninit`,
+`hex_encode_upper_uninit`, `view.encode_upper_to`, and
+`view.encode_upper_to_uninit`) writes directly into `[MaybeUninit<u8>; N]`
+without pre-zeroing. `view.len()` returns the clamped digit count, and
+`Hex::eq_with_case` / `view.eq_with_case` compare raw bytes against ASCII hex
+without allocating or using a scratch buffer. For `deadbeef1234`, seven digits
+use four input bytes and write `deadbee`. All twelve digits use six input
+bytes. Use `write!(out, "{view:#X}")` for formatted output or `hex_encode` for
+a complete value in a byte buffer.
 
 Timings across prefix lengths are in the [2.1 benchmarks for SHA-1 and SHA-256](https://github.com/nervosnetwork/faster-hex/pull/77).
 
