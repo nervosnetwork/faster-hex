@@ -22,8 +22,8 @@ pub fn exercise(data: &[u8]) {
     let control = |i| header.get(i).copied().unwrap_or(0);
     let source_offset = usize::from(control(0) % 32);
     let target_offset = usize::from(control(1) % 32);
-    let destination_len =
-        usize::from(u16::from_le_bytes([control(2), control(3)])) % (input.len() / 2 + 65);
+    let requested = usize::from(u16::from_le_bytes([control(2), control(3)]));
+    let destination_len = requested % (input.len() / 2 + 65);
     let mut source = vec![0; source_offset];
     source.extend_from_slice(input);
     let input = &source[source_offset..];
@@ -122,8 +122,8 @@ pub fn exercise(data: &[u8]) {
         };
         assert!(Hex::new(input).eq_with_case(encoded, case));
         assert!(Hex::new(input).eq_with_case(encoded, CheckCase::None));
-        let digits = usize::from(control(2)).min(hex_len);
-        let view = Hex::new(input).leading_digits(digits);
+        let view = Hex::new(input).leading_digits(requested);
+        let digits = requested.min(hex_len);
         assert_eq!(view.len(), digits);
         assert_eq!(view.is_empty(), digits == 0);
         assert!(view.eq_with_case(&encoded[..digits], case));
