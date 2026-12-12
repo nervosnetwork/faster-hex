@@ -26,7 +26,8 @@ Out of scope (explicit non-goals):
 
 - **Constant-time execution**: `faster-hex` is a throughput-oriented codec.
   Scalar and short-input paths use data-dependent lookup tables, and checked
-  decoders/validators return early on the first failing block. Do not use it
+  decoders, validators, and `Hex::eq_with_case` / `LeadingDigits::eq_with_case`
+  comparisons may return early on failing blocks. Do not use it
   where cache-timing or branch-timing side channels on secret keys or tokens
   are part of your threat model; use a dedicated constant-time codec (such as
   `ct-codecs`) instead.

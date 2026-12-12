@@ -1,4 +1,5 @@
 use crate::encode::encode;
+use crate::CheckCase;
 use core::fmt::{self, Alignment, Write};
 use core::mem::MaybeUninit;
 
@@ -78,6 +79,127 @@ impl<'a> Hex<'a> {
     /// ```
     pub const fn new(bytes: &'a [u8]) -> Self {
         Self { bytes }
+    }
+
+    /// Returns whether `hex` is the exact hexadecimal encoding of these bytes
+    /// under `case`, without allocating or writing to a temporary buffer.
+    ///
+    /// Every input byte must match two ASCII hex digits in `hex` with no `0x`
+    /// prefix, whitespace, or separators. Empty bytes match only an empty `hex`
+    /// slice. [`CheckCase::None`] accepts mixed case; [`CheckCase::Lower`] and
+    /// [`CheckCase::Upper`] require lowercase or uppercase letters respectively.
+    ///
+    /// # Security
+    ///
+    /// This comparison optimizes for throughput and is **not** constant-time:
+    /// it may return early on length mismatch or mismatching blocks and uses
+    /// lookup tables on scalar/short paths. Do not use it to compare secrets,
+    /// MACs, or authentication tags.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use faster_hex::{CheckCase, Hex};
+    ///
+    /// let hex = Hex::new(&[0x00, 0xab, 0xcd]);
+    /// assert!(hex.eq_with_case(b"00abcd", CheckCase::Lower));
+    /// assert!(!hex.eq_with_case(b"00ABCD", CheckCase::Lower));
+    /// assert!(hex.eq_with_case(b"00ABCD", CheckCase::Upper));
+    /// assert!(hex.eq_with_case(b"00aBcD", CheckCase::None));
+    /// assert!(!hex.eq_with_case(b"00ab", CheckCase::None));
+    /// ```
+    #[inline]
+    pub fn eq_with_case(&self, hex: &[u8], case: CheckCase) -> bool {
+        if self.bytes.len().checked_mul(2) != Some(hex.len()) {
+            return false;
+        }
+        eq::eq_hex_bytes(self.bytes, hex, case)
+    }
+
+    /// Writes lowercase hexadecimal digits directly to `dst` without allocation
+    /// or formatting flags.
+    ///
+    /// Unlike [`Display`](fmt::Display) and [`LowerHex`](fmt::LowerHex), this
+    /// writes raw hex digits through [`fmt::Write`] and ignores any
+    /// [`fmt::Formatter`] flags such as `#`, `+`, width, alignment, or padding.
+    /// This avoids creating a nested formatter when implementing custom
+    /// formatting traits or writing directly into a [`fmt::Write`] buffer.
+    ///
+    /// Empty input returns `Ok(())` without writing to `dst`. For uppercase
+    /// digits, use [`Self::write_upper_to`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`fmt::Error`] immediately if `dst.write_str` fails, without
+    /// attempting further writes. Text already accepted by `dst` remains
+    /// written.
+    ///
+    /// # Examples
+    ///
+    /// Write directly into any [`fmt::Write`] destination:
+    ///
+    /// ```
+    /// use faster_hex::Hex;
+    ///
+    /// let mut out = String::from("0x");
+    /// Hex::new(&[0, 0xab, 0xcd]).write_to(&mut out)?;
+    /// assert_eq!(out, "0x00abcd");
+    /// # Ok::<(), core::fmt::Error>(())
+    /// ```
+    ///
+    /// Implement a custom [`LowerHex`](core::fmt::LowerHex) without
+    /// propagating width or padding flags or creating a nested formatter:
+    ///
+    /// ```
+    /// use core::fmt;
+    /// use faster_hex::Hex;
+    ///
+    /// struct Hash([u8; 3]);
+    ///
+    /// impl fmt::LowerHex for Hash {
+    ///     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    ///         if f.alternate() {
+    ///             f.write_str("0x")?;
+    ///         }
+    ///         Hex::new(&self.0).write_to(f)
+    ///     }
+    /// }
+    ///
+    /// let hash = Hash([0, 0xab, 0xcd]);
+    /// assert_eq!(format!("{hash:#x}"), "0x00abcd");
+    /// assert_eq!(format!("{hash:>20x}"), "00abcd");
+    /// ```
+    #[inline]
+    pub fn write_to<W: fmt::Write + ?Sized>(&self, dst: &mut W) -> fmt::Result {
+        self.digits().write_to(dst)
+    }
+
+    /// Writes uppercase hexadecimal digits directly to `dst` without allocation
+    /// or formatting flags.
+    ///
+    /// This is the uppercase counterpart of [`Self::write_to`], using `A`
+    /// through `F` instead of `a` through `f`. Empty input returns `Ok(())`
+    /// without writing to `dst`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`fmt::Error`] immediately if `dst.write_str` fails, without
+    /// attempting further writes. Text already accepted by `dst` remains
+    /// written.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use faster_hex::Hex;
+    ///
+    /// let mut out = String::new();
+    /// Hex::new(&[0, 0xab, 0xcd]).write_upper_to(&mut out)?;
+    /// assert_eq!(out, "00ABCD");
+    /// # Ok::<(), core::fmt::Error>(())
+    /// ```
+    #[inline]
+    pub fn write_upper_to<W: fmt::Write + ?Sized>(&self, dst: &mut W) -> fmt::Result {
+        self.digits().write_upper_to(dst)
     }
 
     fn format(&self, f: &mut fmt::Formatter<'_>, upper: bool) -> fmt::Result {
@@ -206,5 +328,6 @@ impl fmt::UpperHex for Hex<'_> {
     }
 }
 
+pub(crate) mod eq;
 mod leading;
 pub use leading::LeadingDigits;
