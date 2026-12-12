@@ -32,29 +32,25 @@ Both calls return the written slice and preserve the buffer on error.
 byte offset. Use `hex_validate` to check hex pairs without an output buffer, or
 `hex_decode_append` (with `alloc`) to extend an existing `Vec<u8>`.
 
-## Hash prefixes
+## Hashes and prefixes
 
-`let view = Hex::new(bytes).leading_digits(n)` selects up to `n` hex digits.
-Use the repository's abbreviation length for a Git object ID, or choose a width
-for a log. Zero selects an empty prefix. A count beyond the end selects the
-whole input.
+Given `let hex = Hex::new(bytes)`, use `let prefix = hex.leading_digits(n)`
+to select up to `n` digits. For example, seven digits of `deadbeef1234` use
+four input bytes and produce `deadbee`. Zero selects an empty prefix.
 
-`view.encode_to(dst)` and `view.encode_upper_to(dst)` write one ASCII byte per
-selected digit into `&mut [u8]`. `view.encode_to_uninit(dst)` and
-`view.encode_upper_to_uninit(dst)` (along with `hex_encode_uninit` and
-`hex_encode_upper_uninit`) write directly into `&mut [MaybeUninit<u8>]`—such as
-`[MaybeUninit::uninit(); N]` or `Vec::spare_capacity_mut()`—without
-pre-zeroing; when writing into `Vec::spare_capacity_mut()`, the returned
-`&mut str` is safe to use immediately while `Vec::len()` remains unchanged.
-`view.len()` returns the clamped digit count, and `Hex::eq_with_case` /
-`view.eq_with_case` compare raw bytes against ASCII hex without allocating or
-using a scratch buffer. `Hex::write_to` / `Hex::write_upper_to` (and
-`view.write_to` / `view.write_upper_to`) stream raw hex digits directly to any
-`core::fmt::Write`—including inside a custom `Display` or `LowerHex`
-implementation—without formatting flags or a nested `Formatter`. For
-`deadbeef1234`, seven digits use four input bytes and write `deadbee`. All
-twelve digits use six input bytes. Use `write!(out, "{view:#X}")` for formatted
-output or `hex_encode` for a complete value in a byte buffer.
+| Task | Full value | Prefix |
+| --- | --- | --- |
+| Encode into `&mut [u8]` | `hex_encode(bytes, dst)` | `prefix.encode_to(dst)` |
+| Encode into `&mut [MaybeUninit<u8>]` | `hex_encode_uninit(bytes, dst)` | `prefix.encode_to_uninit(dst)` |
+| Write raw digits to `fmt::Write` | `hex.write_to(out)` | `prefix.write_to(out)` |
+| Apply formatting flags | `write!(out, "{hex:#X}")` | `write!(out, "{prefix:#X}")` |
+| Compare ASCII hex without a buffer | `hex.eq_with_case(text, case)` | `prefix.eq_with_case(text, case)` |
+
+Each digit needs one byte. Writing into `Vec::spare_capacity_mut()` returns
+a usable `&mut str` and leaves the vector's length unchanged.
+
+If `n` exceeds the available digits, the prefix covers the whole input.
+For a fixed width, use `prefix.len() == n && prefix.eq_with_case(text, case)`.
 
 Timings across prefix lengths are in the [2.1 benchmarks for SHA-1 and SHA-256](https://github.com/nervosnetwork/faster-hex/pull/77).
 

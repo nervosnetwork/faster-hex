@@ -3,7 +3,7 @@ use crate::CheckCase;
 use core::fmt::{self, Alignment, Write as _};
 use core::mem::MaybeUninit;
 
-use super::{eq, Hex, StrSink, WriteSink};
+use super::{eq, Hex};
 
 /// A borrowed view of the leading hexadecimal digits selected by [`Hex::leading_digits`].
 /// Supports the same formatting flags as [`Hex`]. Use [`Self::encode_to`],
@@ -20,6 +20,14 @@ pub struct LeadingDigits<'a> {
 }
 
 impl<'a> Hex<'a> {
+    #[inline]
+    pub(super) const fn digits(self) -> LeadingDigits<'a> {
+        LeadingDigits {
+            hex: self,
+            omit_low_nibble: false,
+        }
+    }
+
     /// Selects at most `count` leading hexadecimal digits for formatting or encoding.
     ///
     /// Each byte contributes two digits. Any count is valid, including zero.
@@ -37,13 +45,12 @@ impl<'a> Hex<'a> {
     /// ```
     #[inline]
     pub const fn leading_digits(self, count: usize) -> LeadingDigits<'a> {
-        let (bytes, omit_low_nibble) = match self.bytes.split_at_checked(count.div_ceil(2)) {
-            Some((prefix, _)) => (prefix, !count.is_multiple_of(2)),
-            None => (self.bytes, false),
+        let Some((bytes, _)) = self.bytes.split_at_checked(count.div_ceil(2)) else {
+            return self.digits();
         };
         LeadingDigits {
             hex: Self::new(bytes),
-            omit_low_nibble,
+            omit_low_nibble: !count.is_multiple_of(2),
         }
     }
 }
@@ -88,8 +95,10 @@ impl LeadingDigits<'_> {
     /// Returns whether `hex` matches the selected leading digits under `case`,
     /// without allocating or writing to a temporary buffer.
     ///
-    /// Works for empty, odd, even, and clamped digit counts. No `0x` prefix,
-    /// whitespace, or separators are accepted.
+    /// The text must match the entire view. If the requested count exceeds
+    /// the available digits, the view contains the whole input. Check
+    /// [`Self::len`] as well when a protocol requires an exact width.
+    /// No `0x` prefix, whitespace, or separators are accepted.
     ///
     /// # Security
     ///
@@ -106,6 +115,12 @@ impl LeadingDigits<'_> {
     /// assert!(prefix.eq_with_case(b"DEADBEE", CheckCase::Upper));
     /// assert!(prefix.eq_with_case(b"DeAdBeE", CheckCase::None));
     /// assert!(!prefix.eq_with_case(b"deadbeef", CheckCase::None));
+    ///
+    /// let n = 7;
+    /// let short = Hex::new(&[0xde, 0xad]).leading_digits(n);
+    /// assert!(short.eq_with_case(b"dead", CheckCase::Lower));
+    /// let exact = short.len() == n && short.eq_with_case(b"dead", CheckCase::Lower);
+    /// assert!(!exact);
     /// ```
     #[inline]
     pub fn eq_with_case(&self, hex: &[u8], case: CheckCase) -> bool {
@@ -272,7 +287,7 @@ impl LeadingDigits<'_> {
     /// ```
     #[inline]
     pub fn write_to<W: fmt::Write + ?Sized>(&self, dst: &mut W) -> fmt::Result {
-        self.write_digits::<false, _>(&mut WriteSink(dst))
+        self.write_digits::<false, _>(dst)
     }
 
     /// Writes the selected uppercase digits directly to `dst` without
@@ -302,7 +317,7 @@ impl LeadingDigits<'_> {
     /// ```
     #[inline]
     pub fn write_upper_to<W: fmt::Write + ?Sized>(&self, dst: &mut W) -> fmt::Result {
-        self.write_digits::<true, _>(&mut WriteSink(dst))
+        self.write_digits::<true, _>(dst)
     }
 
     #[inline]
@@ -359,63 +374,50 @@ impl LeadingDigits<'_> {
     }
 
     #[inline]
-    fn write_digits<const UPPER: bool, S: StrSink + ?Sized>(&self, dst: &mut S) -> fmt::Result {
+    fn write_digits<const UPPER: bool, W: fmt::Write + ?Sized>(&self, dst: &mut W) -> fmt::Result {
         let bytes = self.hex.bytes;
         if bytes.is_empty() {
             return Ok(());
         }
         if bytes.len() <= 128 {
             let mut buffer = [MaybeUninit::uninit(); 256];
-            let pair_digits = bytes.len() * 2;
-            // SAFETY: `bytes.len() <= 128`, so `pair_digits == bytes.len() * 2 <= 256`
-            // and `buffer[..pair_digits].len() == bytes.len() * 2`.
-            unsafe {
-                encode_prefix_uninit::<UPPER>(bytes, &mut buffer[..pair_digits]);
-            }
-            let visible = pair_digits.saturating_sub(usize::from(self.omit_low_nibble));
-            // SAFETY: `encode_prefix_uninit` initialized `..pair_digits` with ASCII hex
-            // digits, and `visible <= pair_digits`.
-            let text = unsafe {
-                core::str::from_utf8_unchecked(core::slice::from_raw_parts(
-                    buffer.as_ptr().cast(),
-                    visible,
-                ))
-            };
-            return dst.write_hex_str(text);
+            return dst.write_str(self.encode_chunk::<UPPER>(&mut buffer));
         }
-        write_long::<UPPER, _>(bytes, self.omit_low_nibble, dst)
+        self.write_long::<UPPER, _>(dst)
     }
-}
 
-#[inline(never)]
-fn write_long<const UPPER: bool, S: StrSink + ?Sized>(
-    mut remaining: &[u8],
-    omit_low_nibble: bool,
-    dst: &mut S,
-) -> fmt::Result {
-    let mut buffer = [MaybeUninit::uninit(); 1024];
-    while !remaining.is_empty() {
-        let (chunk, tail) = remaining.split_at(remaining.len().min(buffer.len() / 2));
-        remaining = tail;
-        let trim = omit_low_nibble && remaining.is_empty();
-        let pair_digits = chunk.len() * 2;
-        // SAFETY: `chunk.len() <= buffer.len() / 2`, so `pair_digits == chunk.len() * 2`
-        // fits in `buffer` and matches `encode_prefix_uninit`'s 1:2 contract.
-        unsafe {
-            encode_prefix_uninit::<UPPER>(chunk, &mut buffer[..pair_digits]);
+    // Pass the view intact so short prefixes need no setup for the streaming path.
+    #[inline(never)]
+    fn write_long<const UPPER: bool, W: fmt::Write + ?Sized>(&self, dst: &mut W) -> fmt::Result {
+        let mut buffer = [MaybeUninit::uninit(); 1024];
+        let mut remaining = self.hex.bytes;
+        while !remaining.is_empty() {
+            let (chunk, tail) = remaining.split_at(remaining.len().min(buffer.len() / 2));
+            let view = Self {
+                hex: Hex::new(chunk),
+                omit_low_nibble: self.omit_low_nibble && tail.is_empty(),
+            };
+            dst.write_str(view.encode_chunk::<UPPER>(&mut buffer))?;
+            remaining = tail;
         }
-        let visible = pair_digits.saturating_sub(usize::from(trim));
-        // SAFETY: `encode_prefix_uninit` initialized `..pair_digits` with ASCII hex
-        // digits, and `visible <= pair_digits`.
-        let text = unsafe {
-            core::str::from_utf8_unchecked(core::slice::from_raw_parts(
-                buffer.as_ptr().cast(),
-                visible,
-            ))
-        };
-        dst.write_hex_str(text)?;
+        Ok(())
     }
-    Ok(())
+
+    // Scratch space holds whole pairs even when the final low nibble is hidden.
+    #[inline]
+    fn encode_chunk<'a, const UPPER: bool>(&self, buffer: &'a mut [MaybeUninit<u8>]) -> &'a str {
+        let bytes = self.hex.bytes;
+        let output = &mut buffer[..bytes.len() * 2];
+        // SAFETY: `output` has exactly two slots per byte. The encoder fills
+        // them with ASCII, and `self.len()` omits at most the last digit.
+        unsafe {
+            encode_prefix_uninit::<UPPER>(bytes, output);
+            core::str::from_utf8_unchecked(core::slice::from_raw_parts(
+                output.as_ptr().cast(),
+                self.len(),
+            ))
+        }
+    }
 }
 
 impl fmt::Display for LeadingDigits<'_> {
