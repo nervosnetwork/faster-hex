@@ -214,4 +214,40 @@ impl Backend {
             }
         }
     }
+
+    pub fn eq_hex(self, src: &[u8], hex: &[u8], case: CheckCase) -> bool {
+        assert_eq!(src.len().checked_mul(2), Some(hex.len()));
+        #[allow(unused_unsafe)] // Non-SIMD targets only compile the safe scalar path.
+        // SAFETY: backends() checked the ISA, and the assertion establishes the
+        // exact 1:2 source/hex ratio. Each SIMD arm guards its minimum width.
+        unsafe {
+            match self.0 {
+                Kind::Scalar => crate::format::eq::eq_pairs_scalar(src, hex, case),
+                #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+                Kind::Sse41 => {
+                    if src.len() < 16 {
+                        crate::format::eq::eq_pairs_scalar(src, hex, case)
+                    } else {
+                        crate::format::eq::eq_sse41(src, hex, case)
+                    }
+                }
+                #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+                Kind::Avx2 | Kind::Avx512 => {
+                    if src.len() < 32 {
+                        crate::format::eq::eq_pairs_scalar(src, hex, case)
+                    } else {
+                        crate::format::eq::eq_avx2(src, hex, case)
+                    }
+                }
+                #[cfg(target_arch = "aarch64")]
+                Kind::Neon => {
+                    if src.len() < 8 {
+                        crate::format::eq::eq_pairs_scalar(src, hex, case)
+                    } else {
+                        crate::format::eq::eq_neon(src, hex, case)
+                    }
+                }
+            }
+        }
+    }
 }
